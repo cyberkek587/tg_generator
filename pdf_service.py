@@ -1,6 +1,7 @@
 import os
 import io
 import re
+import uuid
 import base64
 import logging
 import tempfile
@@ -9,7 +10,7 @@ import datetime
 import requests
 from typing import List, Dict, Any
 from functools import wraps
-from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form, BackgroundTasks
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from jinja2 import Environment, FileSystemLoader
@@ -134,7 +135,7 @@ def image_to_data_uri(input_path: str, convert_to_grayscale: bool = False, targe
         byte_io = io.BytesIO()
         save_params = {'format': target_format}
         if target_format == 'JPEG':
-            save_params['quality'] = quality  # Качество 75 оптимально для сжатия
+            save_params['quality'] = quality
         
         processed_img.save(byte_io, **save_params)
         byte_io.seek(0)
@@ -155,25 +156,29 @@ def download_file_from_telegram(file_path: str) -> bytes:
 # ЯДРО ГЕНЕРАЦИИ (1. Из локальных файлов / 2. Из путей Telegram)
 # =====================================================================
 
-def compile_and_send_pdf_from_upload(chat_id: int, caption: str, is_color: bool, uploaded_files: List[UploadFile]) -> bool:
-    """Генерация PDF для файлов, загруженных напрямую через Mini App."""
-    processed_photos_data_uris = []
-    with tempfile.TemporaryDirectory() as temp_dir:
-        for idx, upload_file in enumerate(uploaded_files):
+def background_pdf_generation(chat_id: int, caption: str, is_color: bool, temp_paths: List[str]):
+    """Фоновая задача сборки PDF. Выполняется после закрытия Mini App."""
+    try:
+        processed_photos_data_uris = []
+        for idx, path in enumerate(temp_paths):
             try:
-                local_temp_photo_path = os.path.join(temp_dir, f"photo_{idx}.jpg")
-                contents = upload_file.file.read()
-                with open(local_temp_photo_path, "wb") as f:
-                    f.write(contents)
-                
                 convert_to_grayscale = not is_color
-                data_uri = image_to_data_uri(local_temp_photo_path, convert_to_grayscale=convert_to_grayscale)
+                data_uri = image_to_data_uri(path, convert_to_grayscale=convert_to_grayscale)
                 processed_photos_data_uris.append({"photo_path_for_pdf": data_uri})
             except Exception as e:
-                logger.error(f"Error processing uploaded image: {e}")
+                logger.error(f"Error processing temp image: {e}")
                 processed_photos_data_uris.append({"photo_path_for_pdf": None, "id": f"Failed_ID_{idx}"})
 
-        return generate_pdf_and_send_to_tg(chat_id, caption, processed_photos_data_uris)
+        # Рендеринг и отправка PDF
+        generate_pdf_and_send_to_tg(chat_id, caption, processed_photos_data_uris)
+    finally:
+        # Всегда очищаем временные файлы
+        for path in temp_paths:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except Exception:
+                pass
 
 
 def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_file_paths: List[str]) -> bool:
@@ -235,7 +240,7 @@ def generate_pdf_and_send_to_tg(chat_id: int, caption: str, processed_photos: Li
 
 @app.get("/app", response_class=HTMLResponse)
 async def get_mini_app():
-    """Отдает красивый интерфейс Mini App нативного вида"""
+    """Отдает красивый интерфейс Mini App нативного вида с Ч/Б по умолчанию"""
     html_content = """
     <!DOCTYPE html>
     <html lang="ru">
@@ -269,11 +274,12 @@ async def get_mini_app():
                 <input type="text" id="caption" placeholder="Например: Такса парк" class="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-transparent">
             </div>
 
+            <!-- По умолчанию выбран Ч/Б режим -->
             <div class="card p-4 rounded-xl shadow-sm mb-4 flex justify-between items-center">
                 <span class="text-sm font-semibold">Режим отображения:</span>
                 <div class="flex space-x-2">
-                    <button id="color_yes" onclick="setColorMode(true)" class="tg-button px-3 py-1.5 rounded-lg text-sm font-medium shadow-sm">🌈 Цветной</button>
-                    <button id="color_no" onclick="setColorMode(false)" class="bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium">🔲 Ч/Б</button>
+                    <button id="color_yes" onclick="setColorMode(true)" class="bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium">🌈 Цветной</button>
+                    <button id="color_no" onclick="setColorMode(false)" class="tg-button px-3 py-1.5 rounded-lg text-sm font-medium shadow-sm">🔲 Ч/Б</button>
                 </div>
             </div>
 
@@ -295,10 +301,11 @@ async def get_mini_app():
             </div>
         </div>
 
-        <div id="loading_overlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm hidden z-50 flex flex-col justify-center items-center text-white">
+        <div id="loading_overlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm hidden z-50 flex flex-col justify-center items-center text-white text-center p-6">
             <div class="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-white mb-4"></div>
-            <p class="font-bold text-lg">Сборка PDF...</p>
-            <p class="text-sm text-gray-300 mt-1">Обычно это занимает 3-5 секунд</p>
+            <p class="font-bold text-lg">Загрузка файлов...</p>
+            <p class="text-sm text-gray-300 mt-1">Обычно это занимает 1-3 секунды.</p>
+            <p class="text-xs text-gray-400 mt-3 max-w-xs">После загрузки приложение закроется, а отчет придет прямо в чат через 30-50 секунд.</p>
         </div>
 
         <script>
@@ -306,7 +313,7 @@ async def get_mini_app():
             tg.expand();
 
             let selectedFiles = [];
-            let isColor = true;
+            let isColor = false; // Ч/Б по умолчанию
 
             function setColorMode(mode) {
                 isColor = mode;
@@ -430,12 +437,13 @@ async def get_mini_app():
 
 @app.post("/api/generate_webapp")
 async def generate_webapp_endpoint(
+    background_tasks: BackgroundTasks,
     chat_id: int = Form(...),
     caption: str = Form(...),
     is_color: bool = Form(...),
     files: List[UploadFile] = File(...)
 ):
-    """Принимает файлы и параметры напрямую из Mini App."""
+    """Принимает файлы и мгновенно отвечает клиенту, генерируя PDF в фоне."""
     logger.info(f"Mini App /api/generate_webapp called for chat {chat_id} with {len(files)} files")
     
     # Защита API WebApp от неавторизованных запросов
@@ -443,25 +451,37 @@ async def generate_webapp_endpoint(
         logger.warning(f"Unauthorized WebApp API attempt by chat_id {chat_id}")
         return {"success": False, "error": "Доступ ограничен. Ваш ID отсутствует в белом списке."}
 
-    success = compile_and_send_pdf_from_upload(
+    # 1. Сразу же записываем файлы на диск, чтобы они не стерлись при закрытии веб-сессии
+    temp_paths = []
+    temp_dir = tempfile.gettempdir()
+    for upload_file in files:
+        unique_filename = f"upload_{uuid.uuid4().hex}.jpg"
+        temp_path = os.path.join(temp_dir, unique_filename)
+        with open(temp_path, "wb") as f:
+            f.write(upload_file.file.read())
+        temp_paths.append(temp_path)
+
+    # 2. Добавляем задачу сборки PDF в асинхронный фоновый поток FastAPI
+    background_tasks.add_task(
+        background_pdf_generation,
         chat_id=chat_id,
         caption=caption,
         is_color=is_color,
-        uploaded_files=files
+        temp_paths=temp_paths
     )
-    if success:
-        # Автоматически сбрасываем чат-сессию, чтобы старые фото не мешались в диалоге
-        if chat_id in user_sessions:
-            user_sessions[chat_id] = {
-                "state": "idle",
-                "caption": None,
-                "is_color": True,
-                "photos": [],
-                "last_message_id": None
-            }
-        return {"success": True}
-    else:
-        return {"success": False, "error": "Не удалось скомпилировать или отправить PDF."}
+
+    # 3. Сбрасываем чат-сессию, чтобы старые фото не мешались в диалоге
+    if chat_id in user_sessions:
+        user_sessions[chat_id] = {
+            "state": "idle",
+            "caption": None,
+            "is_color": True,
+            "photos": [],
+            "last_message_id": None
+        }
+
+    # 4. Моментально отвечаем "успех" (приложение закроется через 1-2 сек, а PDF прилетит в чат позже)
+    return {"success": True}
 
 
 # =====================================================================
@@ -568,7 +588,7 @@ def handle_caption_text(message):
         types.InlineKeyboardButton("🔲 Черно-белый", callback_data="color_no")
     )
     
-    text_message = f"✍️ Подпись сохранена: \"{message.text}\"\n\nТепер выберите режим цвета для генерации PDF:"
+    text_message = f"✍️ Подпись сохранена: \"{message.text}\"\n\nТеперь выберите режим цвета для генерации PDF:"
     
     if session["last_message_id"]:
         try:
