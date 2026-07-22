@@ -29,6 +29,16 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
 USE_POLLING_LOCAL = os.getenv("USE_POLLING", "False").lower() == "true"
 
+# Парсинг списка разрешенных ID пользователей
+ALLOWED_USERS_RAW = os.getenv("ALLOWED_USERS", "")
+ALLOWED_USER_IDS = set()
+if ALLOWED_USERS_RAW:
+    for uid in ALLOWED_USERS_RAW.split(","):
+        try:
+            ALLOWED_USER_IDS.add(int(uid.strip()))
+        except ValueError:
+            pass
+
 if not BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN environment variable is missing!")
 
@@ -37,6 +47,13 @@ app = FastAPI()
 
 # --- Хранилище сессий пользователей (в оперативной памяти) ---
 user_sessions: Dict[int, Dict[str, Any]] = {}
+
+
+def is_user_allowed(chat_id: int) -> bool:
+    """Проверяет, разрешен ли доступ пользователю. Если список пуст — разрешено всем."""
+    if not ALLOWED_USER_IDS:
+        return True
+    return chat_id in ALLOWED_USER_IDS
 
 
 def get_session(chat_id: int) -> Dict[str, Any]:
@@ -52,7 +69,6 @@ def get_session(chat_id: int) -> Dict[str, Any]:
 
 
 def get_safe_filename(caption: str) -> str:
-    """Генерирует имя файла в формате дд.мм.гггг_подпись.pdf"""
     current_date = datetime.datetime.now().strftime("%d.%m.%Y")
     safe_caption = re.sub(r'[^\w\s\-\.\(\)]', '', caption, flags=re.UNICODE).strip()
     safe_caption = re.sub(r'\s+', '_', safe_caption)
@@ -106,11 +122,10 @@ def download_file_from_telegram(file_path: str) -> bytes:
 
 
 # =====================================================================
-# ЯДРО ГЕНЕРАЦИИ (1. Из локальных файлов / 2. Из путей Telegram)
+# ЯДРО ГЕНЕРАЦИИ
 # =====================================================================
 
 def compile_and_send_pdf_from_upload(chat_id: int, caption: str, is_color: bool, uploaded_files: List[UploadFile]) -> bool:
-    """Генерация PDF для файлов, загруженных напрямую через Mini App."""
     processed_photos_data_uris = []
     with tempfile.TemporaryDirectory() as temp_dir:
         for idx, upload_file in enumerate(uploaded_files):
@@ -131,7 +146,6 @@ def compile_and_send_pdf_from_upload(chat_id: int, caption: str, is_color: bool,
 
 
 def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_file_paths: List[str]) -> bool:
-    """Генерация PDF для файлов, присланных поштучно прямо в чат."""
     processed_photos_data_uris = []
     with tempfile.TemporaryDirectory() as temp_dir:
         for idx, file_path_telegram in enumerate(telegram_file_paths):
@@ -152,7 +166,6 @@ def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_fi
 
 
 def generate_pdf_and_send_to_tg(chat_id: int, caption: str, processed_photos: List[Dict[str, Any]]) -> bool:
-    """Общий финальный метод рендеринга, сборки и отправки PDF."""
     try:
         env = Environment(loader=FileSystemLoader("."))
         template = env.get_template('pdf_template.html')
@@ -189,7 +202,6 @@ def generate_pdf_and_send_to_tg(chat_id: int, caption: str, processed_photos: Li
 
 @app.get("/app", response_class=HTMLResponse)
 async def get_mini_app():
-    """Отдает красивый интерфейс Mini App нативного вида"""
     html_content = """
     <!DOCTYPE html>
     <html lang="ru">
@@ -384,7 +396,10 @@ async def generate_webapp_endpoint(
     is_color: bool = Form(...),
     files: List[UploadFile] = File(...)
 ):
-    """Принимает файлы и параметры напрямую из Mini App."""
+    """Принимает файлы и параметры напрямую из Mini App с проверкой белого списка."""
+    if not is_user_allowed(chat_id):
+        return {"success": False, "error": "Доступ ограничен администратором."}
+
     logger.info(f"Mini App /api/generate_webapp called for chat {chat_id} with {len(files)} files")
     success = compile_and_send_pdf_from_upload(
         chat_id=chat_id,
@@ -393,7 +408,6 @@ async def generate_webapp_endpoint(
         uploaded_files=files
     )
     if success:
-        # Автоматически сбрасываем чат-сессию, чтобы старые фото не мешались в диалоге
         if chat_id in user_sessions:
             user_sessions[chat_id] = {
                 "state": "idle",
@@ -408,12 +422,18 @@ async def generate_webapp_endpoint(
 
 
 # =====================================================================
-# РЕЖИМ 2: ДИАЛОГ С БОТОМ В ЧАТЕ (Мгновенная генерация, авторедактирование)
+# РЕЖИМ 2: ДИАЛОГ С БОТОМ В ЧАТЕ
 # =====================================================================
 
 @bot.message_handler(commands=['start', 'reset'])
 def cmd_start(message):
     chat_id = message.chat.id
+    
+    # Защита при старте бота
+    if not is_user_allowed(chat_id):
+        bot.send_message(chat_id, "🚫 Доступ ограничен. Вы не являетесь авторизованным пользователем.")
+        return
+
     session = get_session(chat_id)
     session["state"] = "idle"
     session["photos"] = []
@@ -441,6 +461,9 @@ def cmd_start(message):
 @bot.message_handler(content_types=['photo'])
 def handle_photo(message):
     chat_id = message.chat.id
+    if not is_user_allowed(chat_id):
+        return
+
     session = get_session(chat_id)
     
     if session["state"] != "collecting":
@@ -477,6 +500,9 @@ def handle_photo(message):
 @bot.callback_query_handler(func=lambda call: call.data == "step_caption")
 def callback_step_caption(call):
     chat_id = call.message.chat.id
+    if not is_user_allowed(chat_id):
+        return
+
     session = get_session(chat_id)
     bot.answer_callback_query(call.id)
     
@@ -496,6 +522,9 @@ def callback_step_caption(call):
 @bot.message_handler(func=lambda msg: get_session(msg.chat.id)["state"] == "awaiting_caption")
 def handle_caption_text(message):
     chat_id = message.chat.id
+    if not is_user_allowed(chat_id):
+        return
+
     session = get_session(chat_id)
     
     session["caption"] = message.text
@@ -528,6 +557,9 @@ def handle_caption_text(message):
 @bot.callback_query_handler(func=lambda call: call.data in ["color_yes", "color_no"])
 def callback_color(call):
     chat_id = call.message.chat.id
+    if not is_user_allowed(chat_id):
+        return
+
     session = get_session(chat_id)
     bot.answer_callback_query(call.id)
     
@@ -574,6 +606,22 @@ async def telegram_webhook(request: Request):
     if request.headers.get('Content-Type') == 'application/json':
         json_str = await request.body()
         update = types.Update.de_json(json_str.decode('utf-8'))
+        
+        # Централизованная фильтрация посторонних на уровне Webhook
+        chat_id = None
+        if update.message:
+            chat_id = update.message.chat.id
+        elif update.callback_query:
+            chat_id = update.callback_query.message.chat.id
+            
+        if chat_id and not is_user_allowed(chat_id):
+            logger.warning(f"Blocked unauthorized request from chat_id: {chat_id}")
+            try:
+                bot.send_message(chat_id, "🚫 Доступ к этому боту ограничен администратором.")
+            except Exception:
+                pass
+            return {"status": "unauthorized"}
+
         bot.process_new_updates([update])
         return {"status": "ok"}
     raise HTTPException(status_code=403, detail="Invalid Content-Type")
