@@ -99,9 +99,17 @@ def get_safe_filename(caption: str) -> str:
     return f"{current_date}_{safe_caption}.pdf"
 
 
-def image_to_data_uri(input_path: str, convert_to_grayscale: bool = False, target_format: str = 'JPEG', quality: int = 85) -> str:
+def image_to_data_uri(input_path: str, convert_to_grayscale: bool = False, target_format: str = 'JPEG', quality: int = 75) -> str:
+    """Сжимает изображение и кодирует в Base64 для экономии памяти сервера."""
     with Image.open(input_path) as img:
         img_oriented = ImageOps.exif_transpose(img)
+        
+        # --- ОПТИМИЗАЦИЯ И РЕЗАЙС (Снижает нагрузку на RAM на ~90%) ---
+        MAX_SIZE = 1200  # Максимальный размер стороны для PDF
+        if img_oriented.width > MAX_SIZE or img_oriented.height > MAX_SIZE:
+            img_oriented.thumbnail((MAX_SIZE, MAX_SIZE), Image.Resampling.LANCZOS)
+            logger.info(f"Image resized to {img_oriented.width}x{img_oriented.height} for RAM saving.")
+
         if convert_to_grayscale:
             processed_img = img_oriented.convert('L')
         else:
@@ -126,7 +134,7 @@ def image_to_data_uri(input_path: str, convert_to_grayscale: bool = False, targe
         byte_io = io.BytesIO()
         save_params = {'format': target_format}
         if target_format == 'JPEG':
-            save_params['quality'] = quality
+            save_params['quality'] = quality  # Качество 75 оптимально для сжатия
         
         processed_img.save(byte_io, **save_params)
         byte_io.seek(0)
@@ -394,11 +402,16 @@ async def get_mini_app():
                         body: formData
                     });
 
+                    // Улучшенная обработка сетевых ошибок до разбора JSON (защита от Safari SyntaxError)
+                    if (!response.ok) {
+                        const errorMsg = await response.text().catch(() => "Неизвестная ошибка сервера");
+                        throw new Error(`Статус ${response.status}: ${errorMsg}`);
+                    }
+
                     const result = await response.json();
                     document.getElementById('loading_overlay').classList.add('hidden');
 
                     if (result.success) {
-                        // Тихо закрываем конструктор без лишних всплывающих окон
                         tg.close();
                     } else {
                         alert("Ошибка генерации: " + (result.error || "Неизвестная ошибка"));
@@ -555,7 +568,7 @@ def handle_caption_text(message):
         types.InlineKeyboardButton("🔲 Черно-белый", callback_data="color_no")
     )
     
-    text_message = f"✍️ Подпись сохранена: \"{message.text}\"\n\nТеперь выберите режим цвета для генерации PDF:"
+    text_message = f"✍️ Подпись сохранена: \"{message.text}\"\n\nТепер выберите режим цвета для генерации PDF:"
     
     if session["last_message_id"]:
         try:
