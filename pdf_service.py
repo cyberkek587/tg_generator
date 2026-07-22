@@ -8,7 +8,8 @@ import threading
 import datetime
 import requests
 from typing import List, Dict, Any
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from jinja2 import Environment, FileSystemLoader
 from weasyprint import HTML, CSS
@@ -23,10 +24,8 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("unified_pdf_service")
 
-# --- Переменные окружения ---
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
-USE_POLLING_LOCAL = os.getenv("USE_POLLING", "False").lower() == "true"
 
 if not BOT_TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN environment variable is missing!")
@@ -34,41 +33,13 @@ if not BOT_TOKEN:
 bot = telebot.TeleBot(BOT_TOKEN, threaded=False)
 app = FastAPI()
 
-# --- Хранилище сессий пользователей (в оперативной памяти) ---
-user_sessions: Dict[int, Dict[str, Any]] = {}
-
-class PDFRequest(BaseModel):
-    chat_id: int
-    caption: str
-    is_color: bool
-    photos: List[str]
-
-
-def get_session(chat_id: int) -> Dict[str, Any]:
-    if chat_id not in user_sessions:
-        user_sessions[chat_id] = {
-            "state": "idle",
-            "caption": None,
-            "is_color": True,
-            "photos": [],
-            "last_message_id": None # ID сообщения для редактирования счетчика фото
-        }
-    return user_sessions[chat_id]
-
 
 def get_safe_filename(caption: str) -> str:
-    """Генерирует безопасное имя файла в формате дд.мм.гггг_подпись.pdf"""
-    # Текущая дата в формате дд.мм.гггг
     current_date = datetime.datetime.now().strftime("%d.%m.%Y")
-    
-    # Оставляем только буквы, цифры, дефисы, точки и пробелы
     safe_caption = re.sub(r'[^\w\s\-\.\(\)]', '', caption, flags=re.UNICODE).strip()
-    # Заменяем пробелы на нижнее подчеркивание для лучшей совместимости
     safe_caption = re.sub(r'\s+', '_', safe_caption)
-    
     if not safe_caption:
         safe_caption = "отчет"
-        
     return f"{current_date}_{safe_caption}.pdf"
 
 
@@ -108,38 +79,34 @@ def image_to_data_uri(input_path: str, convert_to_grayscale: bool = False, targe
         return f"data:image/{target_format.lower()};base64,{base64_string}"
 
 
-def download_file_from_telegram(file_path: str) -> bytes:
-    url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}"
-    response = requests.get(url)
-    if response.status_code != 200:
-        raise Exception(f"Failed to download image from Telegram: {response.status_code}")
-    return response.content
-
-
-def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_file_paths: List[str]) -> bool:
-    """Ядро генерации PDF с формированием красивого имени файла."""
+def compile_and_send_pdf_from_upload(chat_id: int, caption: str, is_color: bool, uploaded_files: List[UploadFile]) -> bool:
+    """Ядро сборщика. Работает напрямую с файлами, загруженными через Mini App."""
     processed_photos_data_uris = []
     
     with tempfile.TemporaryDirectory() as temp_dir:
-        for idx, file_path_telegram in enumerate(telegram_file_paths):
+        for idx, upload_file in enumerate(uploaded_files):
             try:
-                file_bytes = download_file_from_telegram(file_path_telegram)
                 local_temp_photo_path = os.path.join(temp_dir, f"photo_{idx}.jpg")
+                
+                # Записываем байты загруженного файла во временный файл
+                contents = upload_file.file.read()
                 with open(local_temp_photo_path, "wb") as f:
-                    f.write(file_bytes)
+                    f.write(contents)
                 
                 convert_to_grayscale = not is_color
                 data_uri = image_to_data_uri(local_temp_photo_path, convert_to_grayscale=convert_to_grayscale)
                 processed_photos_data_uris.append({"photo_path_for_pdf": data_uri})
             except Exception as e:
-                logger.error(f"Error processing image {file_path_telegram}: {e}")
+                logger.error(f"Error processing uploaded image: {e}")
                 processed_photos_data_uris.append({"photo_path_for_pdf": None, "id": f"Failed_ID_{idx}"})
 
+        # Рендеринг HTML
         env = Environment(loader=FileSystemLoader("."))
         template = env.get_template('pdf_template.html')
         job_data = {"address_for_pdf_header": caption}
         html_content = template.render(job=job_data, photos=processed_photos_data_uris)
 
+        # Компиляция PDF
         font_config = FontConfiguration()
         css_string = 'body { font-family: "DejaVu Sans", sans-serif; }'
         
@@ -151,9 +118,10 @@ def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_fi
         )
         pdf_bytes = pdf_io.getvalue()
 
-        # Формируем имя файла дд.мм.гггг_%подпись%.pdf
+        # Красивое имя файла
         custom_filename = get_safe_filename(caption)
 
+        # Отправка файла в Telegram
         telegram_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument"
         files = {'document': (custom_filename, pdf_bytes, 'application/pdf')}
         data = {'chat_id': chat_id, 'caption': '✅ Ваш PDF документ успешно создан!'}
@@ -163,180 +131,255 @@ def compile_and_send_pdf(chat_id: int, caption: str, is_color: bool, telegram_fi
 
 
 # =====================================================================
-# СЛОЙ 1: API ЭНДПОИНТ (Для будущего деплоя Telegram Serverless)
+# СЛОЙ 1: ФРОНТЕНД И API ДЛЯ MINI APP (Текстовый веб-интерфейс)
 # =====================================================================
 
-@app.post("/generate")
-async def generate_pdf_endpoint(req: PDFRequest):
-    logger.info(f"API /generate called for chat {req.chat_id}")
-    success = compile_and_send_pdf(
-        chat_id=req.chat_id,
-        caption=req.caption,
-        is_color=req.is_color,
-        photos=req.photos
+@app.get("/app", response_class=HTMLResponse)
+async def get_mini_app():
+    """Отдает красивый интерфейс Mini App нативного вида (под цвет темы Telegram)"""
+    html_content = """
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+        <title>Конструктор PDF</title>
+        <script src="https://telegram.org/js/telegram-web-app.js"></script>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <style>
+            body {
+                background-color: var(--tg-theme-bg-color, #efeff4);
+                color: var(--tg-theme-text-color, #000000);
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            }
+            .card {
+                background-color: var(--tg-theme-secondary-bg-color, #ffffff);
+            }
+            .tg-button {
+                background-color: var(--tg-theme-button-color, #2481cc);
+                color: var(--tg-theme-button-text-color, #ffffff);
+            }
+        </style>
+    </head>
+    <body class="p-4">
+        <div class="max-w-md mx-auto">
+            <h1 class="text-xl font-bold mb-4 text-center">📄 Конструктор PDF</h1>
+
+            <!-- Заголовок отчета -->
+            <div class="card p-4 rounded-xl shadow-sm mb-4">
+                <label class="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1">Заголовок (Подпись PDF)</label>
+                <input type="text" id="caption" placeholder="Например: Такса парк" class="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-transparent">
+            </div>
+
+            <!-- Выбор цветности -->
+            <div class="card p-4 rounded-xl shadow-sm mb-4 flex justify-between items-center">
+                <span class="text-sm font-semibold">Режим отображения:</span>
+                <div class="flex space-x-2">
+                    <button id="color_yes" onclick="setColorMode(true)" class="tg-button px-3 py-1.5 rounded-lg text-sm font-medium shadow-sm">🌈 Цветной</button>
+                    <button id="color_no" onclick="setColorMode(false)" class="bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium">🔲 Ч/Б</button>
+                </div>
+            </div>
+
+            <!-- Загрузка фото -->
+            <div class="card p-4 rounded-xl shadow-sm mb-4">
+                <label class="block text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">Фотографии для отчета</label>
+                <input type="file" id="file_input" multiple accept="image/*" class="hidden" onchange="handleFileSelect(event)">
+                <button onclick="document.getElementById('file_input').click()" class="w-full border-2 border-dashed border-blue-400 py-4 rounded-xl text-center cursor-pointer hover:bg-blue-50 transition-colors">
+                    <span class="text-blue-500 font-medium">➕ Выбрать фотографии</span>
+                    <p class="text-xs text-gray-400 mt-1">Можно выбрать сразу несколько</p>
+                </button>
+            </div>
+
+            <!-- Сортировка и предпросмотр -->
+            <div id="preview_container" class="space-y-2 mb-20"></div>
+
+            <!-- Нижняя нативная кнопка отправки (всегда закреплена снизу) -->
+            <div class="fixed bottom-0 left-0 right-0 p-4 bg-transparent">
+                <button id="submit_btn" onclick="submitData()" class="tg-button w-full py-3.5 rounded-xl font-bold shadow-lg flex justify-center items-center space-x-2">
+                    <span>🚀 Сгенерировать и отправить</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Оверлей загрузки -->
+        <div id="loading_overlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm hidden z-50 flex flex-col justify-center items-center text-white">
+            <div class="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-white mb-4"></div>
+            <p class="font-bold text-lg">Сборка PDF...</p>
+            <p class="text-sm text-gray-300 mt-1">Обычно это занимает 3-5 секунд</p>
+        </div>
+
+        <script>
+            const tg = window.Telegram.WebApp;
+            tg.expand(); // Разворачиваем окно во весь экран
+
+            let selectedFiles = [];
+            let isColor = true;
+
+            function setColorMode(mode) {
+                isColor = mode;
+                document.getElementById('color_yes').className = mode ? 'tg-button px-3 py-1.5 rounded-lg text-sm font-medium shadow-sm' : 'bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium';
+                document.getElementById('color_no').className = !mode ? 'tg-button px-3 py-1.5 rounded-lg text-sm font-medium shadow-sm' : 'bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm font-medium';
+            }
+
+            function handleFileSelect(event) {
+                const files = Array.from(event.target.files);
+                selectedFiles = selectedFiles.concat(files);
+                renderPreviews();
+                event.target.value = ''; // Сброс для возможности повторного выбора
+            }
+
+            function renderPreviews() {
+                const container = document.getElementById('preview_container');
+                container.innerHTML = '';
+
+                if (selectedFiles.length === 0) {
+                    container.innerHTML = '<p class="text-center text-gray-400 text-sm py-4">Снимки не выбраны</p>';
+                    return;
+                }
+
+                selectedFiles.forEach((file, index) => {
+                    const objectUrl = URL.createObjectURL(file);
+                    const div = document.createElement('div');
+                    div.className = 'card p-3 rounded-xl shadow-sm flex items-center justify-between border border-gray-100';
+                    div.innerHTML = `
+                        <div class="flex items-center space-x-3">
+                            <img src="${objectUrl}" class="w-12 h-12 object-cover rounded-lg">
+                            <span class="text-sm font-medium truncate max-w-[120px]">${file.name}</span>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <button onclick="moveUp(${index})" class="p-1 px-2.5 bg-gray-100 rounded-lg text-sm hover:bg-gray-200">↑</button>
+                            <button onclick="moveDown(${index})" class="p-1 px-2.5 bg-gray-100 rounded-lg text-sm hover:bg-gray-200">↓</button>
+                            <button onclick="deleteFile(${index})" class="p-1 px-2.5 bg-red-100 text-red-500 rounded-lg text-sm hover:bg-red-200">❌</button>
+                        </div>
+                    `;
+                    container.appendChild(div);
+                });
+            }
+
+            function moveUp(index) {
+                if (index > 0) {
+                    const temp = selectedFiles[index];
+                    selectedFiles[index] = selectedFiles[index - 1];
+                    selectedFiles[index - 1] = temp;
+                    renderPreviews();
+                }
+            }
+
+            function moveDown(index) {
+                if (index < selectedFiles.length - 1) {
+                    const temp = selectedFiles[index];
+                    selectedFiles[index] = selectedFiles[index + 1];
+                    selectedFiles[index + 1] = temp;
+                    renderPreviews();
+                }
+            }
+
+            function deleteFile(index) {
+                selectedFiles.splice(index, 1);
+                renderPreviews();
+            }
+
+            async function submitData() {
+                if (selectedFiles.length === 0) {
+                    alert("Пожалуйста, выберите хотя бы одну фотографию.");
+                    return;
+                }
+
+                const user = tg.initDataUnsafe.user;
+                if (!user) {
+                    alert("Ошибка: Не удалось определить ваш ID в Telegram.");
+                    return;
+                }
+
+                const caption = document.getElementById('caption').value || "Без названия";
+                
+                // Включаем лоадер
+                document.getElementById('loading_overlay').classList.remove('hidden');
+
+                const formData = new FormData();
+                formData.append('chat_id', user.id);
+                formData.append('caption', caption);
+                formData.append('is_color', isColor);
+                
+                selectedFiles.forEach((file) => {
+                    formData.append('files', file);
+                });
+
+                try {
+                    const response = await fetch('/api/generate_webapp', {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    const result = await response.json();
+                    
+                    document.getElementById('loading_overlay').classList.add('hidden');
+
+                    if (result.success) {
+                        tg.showAlert("✅ Отчет успешно создан и отправлен вам в чат!");
+                        tg.close(); // Нативно закрываем Mini App
+                    } else {
+                        alert("Ошибка генерации: " + (result.error || "Неизвестная ошибка"));
+                    }
+                } catch (error) {
+                    document.getElementById('loading_overlay').classList.add('hidden');
+                    alert("Ошибка связи с сервером: " + error.message);
+                }
+            }
+        </script>
+    </body>
+    </html>
+    """
+    return html_content
+
+
+@app.post("/api/generate_webapp")
+async def generate_webapp_endpoint(
+    chat_id: int = Form(...),
+    caption: str = Form(...),
+    is_color: bool = Form(...),
+    files: List[UploadFile] = File(...)
+):
+    """Принимает файлы и параметры из Mini App и сразу запускает сборку PDF."""
+    logger.info(f"Mini App /api/generate_webapp called for chat {chat_id} with {len(files)} files")
+    success = compile_and_send_pdf_from_upload(
+        chat_id=chat_id,
+        caption=caption,
+        is_color=is_color,
+        uploaded_files=files
     )
     if success:
         return {"success": True}
     else:
-        return {"success": False, "error": "Failed to generate or send PDF"}
+        return {"success": False, "error": "Не удалось скомпилировать или отправить PDF."}
 
 
 # =====================================================================
-# СЛОЙ 2: ЛОГИКА ДИАЛОГА БОТА
+# СЛОЙ 2: ЛОГИКА СТАРТА БОТА (Присылает кнопку открытия Mini App)
 # =====================================================================
 
 @bot.message_handler(commands=['start', 'reset'])
 def cmd_start(message):
     chat_id = message.chat.id
-    session = get_session(chat_id)
-    session["state"] = "idle"
-    session["photos"] = []
-    session["caption"] = None
-    session["is_color"] = True
-    session["last_message_id"] = None
+    
+    markup = types.InlineKeyboardMarkup()
+    
+    # Ссылка на Mini App, хостящийся на вашем Render-домене
+    web_app_url = f"{RENDER_EXTERNAL_URL.rstrip('/')}/app" if RENDER_EXTERNAL_URL else "https://your-render-url.onrender.com/app"
+    
+    markup.add(types.InlineKeyboardButton("📱 Открыть Конструктор", web_app=types.WebAppInfo(url=web_app_url)))
     
     bot.send_message(
         chat_id, 
-        "👋 Привет! Я помогу собрать ваши фотографии в один красивый PDF-отчет.\n\n"
-        "Просто отправьте или перешлите мне одну или несколько фотографий."
+        "👋 Добро пожаловать!\n\n"
+        "Теперь вы можете собирать PDF-отчеты в удобном визуальном конструкторе.\n\n"
+        "Нажмите на кнопку ниже, чтобы открыть приложение, загрузить фото и упорядочить их.",
+        reply_markup=markup
     )
-
-
-@bot.message_handler(content_types=['photo'])
-def handle_photo(message):
-    chat_id = message.chat.id
-    session = get_session(chat_id)
-    
-    if session["state"] != "collecting":
-        session["state"] = "collecting"
-        session["photos"] = []
-        session["caption"] = None
-        session["is_color"] = True
-        session["last_message_id"] = None
-
-    file_info = bot.get_file(message.photo[-1].file_id)
-    session["photos"].append(file_info.file_path)
-
-    markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton("➡️ Перейти к подписи", callback_data="step_caption"))
-    
-    text_message = f"📸 Сохранено фотографий: {len(session['photos'])}. Вы можете прислать еще фото или продолжить."
-    
-    # Чтобы избежать спама сообщениями, редактируем ранее отправленное ботом сообщение
-    if session["last_message_id"]:
-        try:
-            bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=session["last_message_id"],
-                text=text_message,
-                reply_markup=markup
-            )
-            return
-        except Exception:
-            pass # Если сообщение было удалено пользователем, отправим новое
-
-    msg = bot.send_message(chat_id, text_message, reply_markup=markup)
-    session["last_message_id"] = msg.message_id
-
-
-@bot.callback_query_handler(func=lambda call: call.data == "step_caption")
-def callback_step_caption(call):
-    chat_id = call.message.chat.id
-    session = get_session(chat_id)
-    bot.answer_callback_query(call.id)
-    
-    session["state"] = "awaiting_caption"
-    
-    # Редактируем сообщение, удаляя старые кнопки
-    try:
-        bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=call.message.message_id,
-            text="📥 Сбор фотографий завершен. Пожалуйста, отправьте текст заголовка для вашего PDF-документа:"
-        )
-    except Exception:
-        msg = bot.send_message(chat_id, "📥 Сбор фотографий завершен. Пожалуйста, отправьте текст заголовка для вашего PDF-документа:")
-        session["last_message_id"] = msg.message_id
-
-
-@bot.message_handler(func=lambda msg: get_session(msg.chat.id)["state"] == "awaiting_caption")
-def handle_caption_text(message):
-    chat_id = message.chat.id
-    session = get_session(chat_id)
-    
-    session["caption"] = message.text
-    session["state"] = "awaiting_color"
-    
-    markup = types.InlineKeyboardMarkup()
-    markup.row(
-        types.InlineKeyboardButton("🌈 Цветной", callback_data="color_yes"),
-        types.InlineKeyboardButton("🔲 Черно-белый", callback_data="color_no")
-    )
-    
-    text_message = f"✍️ Подпись сохранена: \"{message.text}\"\n\nТеперь выберите режим цвета для мгновенной генерации PDF:"
-    
-    # Снова заменяем прошлое сообщение, избегая спама
-    if session["last_message_id"]:
-        try:
-            bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=session["last_message_id"],
-                text=text_message,
-                reply_markup=markup
-            )
-            return
-        except Exception:
-            pass
-
-    msg = bot.send_message(chat_id, text_message, reply_markup=markup)
-    session["last_message_id"] = msg.message_id
-
-
-@bot.callback_query_handler(func=lambda call: call.data in ["color_yes", "color_no"])
-def callback_color(call):
-    chat_id = call.message.chat.id
-    session = get_session(chat_id)
-    bot.answer_callback_query(call.id)
-    
-    session["is_color"] = (call.data == "color_yes")
-    session["state"] = "ready"
-    
-    mode_text = "🌈 Цветной" if session["is_color"] else "🔲 Черно-белый"
-    
-    # 1. СРАЗУ редактируем сообщение, удаляя кнопки, чтобы исключить повторные клики
-    try:
-        bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=call.message.message_id,
-            text=f"🎨 Выбран режим: {mode_text}.\n\n⏳ Генерирую PDF... Пожалуйста, подождите."
-        )
-    except Exception:
-        bot.send_message(chat_id, f"🎨 Выбран режим: {mode_text}.\n\n⏳ Генерирую PDF... Пожалуйста, подождите.")
-
-    if not session["photos"]:
-        bot.send_message(chat_id, "❌ Ошибка: фотографии не найдены в сессии. Начните сначала с команды /reset.")
-        return
-
-    # 2. МГНОВЕННЫЙ запуск генерации
-    success = compile_and_send_pdf(
-        chat_id=chat_id,
-        caption=session["caption"] or "Без названия",
-        is_color=session["is_color"],
-        telegram_file_paths=session["photos"]
-    )
-    
-    if success:
-        # Очищаем сессию
-        session["photos"] = []
-        session["state"] = "idle"
-        session["caption"] = None
-        session["last_message_id"] = None
-    else:
-        bot.send_message(chat_id, "❌ Произошла ошибка генерации PDF.")
 
 
 # =====================================================================
-# НАСТРОЙКА СЕРВЕРА И ВЕБ-ХУКОВ/POLLING
+# НАСТРОЙКА СЕРВЕРА И ВЕБ-ХУКОВ
 # =====================================================================
 
 @app.post("/webhook")
