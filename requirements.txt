@@ -6,3 +6,4 @@ weasyprint
 Pillow
 python-dotenv
 pyTelegramBotAPI
+python-multipart
