@@ -1,6 +1,5 @@
 FROM python:3.10-slim
 
-# Установка системных зависимостей для WeasyPrint, Pillow и поддержка кириллических шрифтов
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     python3-dev \
@@ -21,7 +20,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Hugging Face Spaces по умолчанию ожидает порт 7860
 ENV PORT=7860
 EXPOSE 7860
 
