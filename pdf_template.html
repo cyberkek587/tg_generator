@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Отчет по объекту</title>
+    <style>
+        @page {
+            size: A4;
+            margin: 20mm;
+        }
+        body {
+            font-family: 'DejaVu Sans', Arial, sans-serif; /* DejaVu Sans для кириллицы, Arial как запасной */
+        }
+        .pdf-header {
+            text-align: center;
+            font-size: 16px;
+            font-weight: bold;
+            margin-bottom: 15mm; /* Отступ ПОСЛЕ всего заголовка */
+        }
+        .photo-container {
+            text-align: center;
+            page-break-inside: avoid;
+            margin-bottom: 10mm; /* Отступ после всего блока с фото */
+        }
+        .photo-container img {
+            max-width: 100%;
+            max-height: 200mm; /* Ограничение по высоте, чтобы фото помещалось на страницу */
+            object-fit: contain; /* Масштабирует изображение с сохранением пропорций */
+            border: 1px solid #eee; /* Тонкая рамка вокруг фото, опционально */
+            margin-bottom: 3mm;
+        }
+        .page-break-before {
+            page-break-before: always;
+        }
+    </style>
+</head>
+<body>
+    <div class="pdf-header">
+        {{ job.address_for_pdf_header }}
+    </div>
+
+    {% for photo in photos %}
+        {% if not loop.first %}
+            <div class="page-break-before"></div> <!-- Разрыв страницы перед каждым фото, кроме первого -->
+        {% endif %}
+        <div class="photo-container">
+            {% if photo.photo_path_for_pdf %}  {# <--- ИЗМЕНЕНО ЗДЕСЬ #}
+                <img src="{{ photo.photo_path_for_pdf }}" alt="Фото объекта"> {# <--- И ИЗМЕНЕНО ЗДЕСЬ #}
+            {% else %}
+                <p style="color: red;">Ошибка: Не удалось подготовить изображение для PDF (ID фото в Grist: {{ photo.id }})</p>
+            {% endif %}
+        </div>
+    {% endfor %}
+
+    {% if not photos %}
+        <p>Фотографии для печати отсутствуют.</p>
+    {% endif %}
+</body>
+</html>
