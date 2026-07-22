@@ -646,4 +646,3 @@ def startup_event():
         bot.set_webhook(url=webhook_url)
     else:
         logger.warning("Neither USE_POLLING nor RENDER_EXTERNAL_URL is set.")
---- END OF FILE Paste July 22, 2026 - 10:54AM ---
