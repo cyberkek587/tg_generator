@@ -156,7 +156,7 @@ def download_file_from_telegram(file_path: str) -> bytes:
 # ЯДРО ГЕНЕРАЦИИ (1. Из локальных файлов / 2. Из путей Telegram)
 # =====================================================================
 
-def background_pdf_generation(chat_id: int, caption: str, is_color: bool, temp_paths: List[str]):
+def background_pdf_generation(chat_id: int, caption: str, is_color: bool, temp_paths: List[str], placeholder_id: int = None):
     """Фоновая задача сборки PDF. Выполняется после закрытия Mini App."""
     try:
         processed_photos_data_uris = []
@@ -170,7 +170,26 @@ def background_pdf_generation(chat_id: int, caption: str, is_color: bool, temp_p
                 processed_photos_data_uris.append({"photo_path_for_pdf": None, "id": f"Failed_ID_{idx}"})
 
         # Рендеринг и отправка PDF
-        generate_pdf_and_send_to_tg(chat_id, caption, processed_photos_data_uris)
+        success = generate_pdf_and_send_to_tg(chat_id, caption, processed_photos_data_uris)
+        
+        # Если PDF успешно отправлен, нативно удаляем временное сообщение-плейсхолдер
+        if success and placeholder_id:
+            try:
+                bot.delete_message(chat_id, placeholder_id)
+            except Exception:
+                pass
+        # Если сборка сломалась, информируем пользователя, редактируя плейсхолдер
+        elif not success and placeholder_id:
+            try:
+                bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=placeholder_id,
+                    text=f"❌ Произошла ошибка при генерации документа *«{caption}»*.",
+                    parse_mode="Markdown"
+                )
+            except Exception:
+                pass
+                
     finally:
         # Всегда очищаем временные файлы
         for path in temp_paths:
@@ -240,7 +259,7 @@ def generate_pdf_and_send_to_tg(chat_id: int, caption: str, processed_photos: Li
 
 @app.get("/app", response_class=HTMLResponse)
 async def get_mini_app():
-    """Отдает красивый интерфейс Mini App нативного вида с Ч/Б по умолчанию"""
+    """Отдает красивый интерфейс Mini App нативного вида"""
     html_content = """
     <!DOCTYPE html>
     <html lang="ru">
@@ -274,7 +293,6 @@ async def get_mini_app():
                 <input type="text" id="caption" placeholder="Например: Такса парк" class="w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-transparent">
             </div>
 
-            <!-- По умолчанию выбран Ч/Б режим -->
             <div class="card p-4 rounded-xl shadow-sm mb-4 flex justify-between items-center">
                 <span class="text-sm font-semibold">Режим отображения:</span>
                 <div class="flex space-x-2">
@@ -409,7 +427,6 @@ async def get_mini_app():
                         body: formData
                     });
 
-                    // Улучшенная обработка сетевых ошибок до разбора JSON (защита от Safari SyntaxError)
                     if (!response.ok) {
                         const errorMsg = await response.text().catch(() => "Неизвестная ошибка сервера");
                         throw new Error(`Статус ${response.status}: ${errorMsg}`);
@@ -461,16 +478,26 @@ async def generate_webapp_endpoint(
             f.write(upload_file.file.read())
         temp_paths.append(temp_path)
 
-    # 2. Добавляем задачу сборки PDF в асинхронный фоновый поток FastAPI
+    # 2. Мгновенно отправляем пользователю в чат временный красивый плейсхолдер
+    placeholder_id = None
+    try:
+        placeholder_text = f"⏳ Документ *«{caption}»* формируется в фоновом режиме... Пожалуйста, подождите."
+        placeholder_msg = bot.send_message(chat_id, placeholder_text, parse_mode="Markdown")
+        placeholder_id = placeholder_msg.message_id
+    except Exception as e:
+        logger.error(f"Failed to send placeholder message: {e}")
+
+    # 3. Добавляем задачу сборки PDF в асинхронный фоновый поток FastAPI, передав ID плейсхолдера
     background_tasks.add_task(
         background_pdf_generation,
         chat_id=chat_id,
         caption=caption,
         is_color=is_color,
-        temp_paths=temp_paths
+        temp_paths=temp_paths,
+        placeholder_id=placeholder_id
     )
 
-    # 3. Сбрасываем чат-сессию, чтобы старые фото не мешались в диалоге
+    # 4. Сбрасываем чат-сессию, чтобы старые фото не мешались в диалоге
     if chat_id in user_sessions:
         user_sessions[chat_id] = {
             "state": "idle",
@@ -480,7 +507,7 @@ async def generate_webapp_endpoint(
             "last_message_id": None
         }
 
-    # 4. Моментально отвечаем "успех" (приложение закроется через 1-2 сек, а PDF прилетит в чат позже)
+    # 5. Моментально отвечаем "успех" (приложение закроется за секунду, а PDF прилетит позже)
     return {"success": True}
 
 
