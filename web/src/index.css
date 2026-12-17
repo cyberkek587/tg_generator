@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+/* Тема — только через CSS-переменные Telegram. */
+:root {
+  --app-bg: var(--tg-theme-bg-color, #efeff4);
+  --app-text: var(--tg-theme-text-color, #000000);
+  --app-hint: var(--tg-theme-hint-color, #999999);
+  --app-secondary: var(--tg-theme-secondary-bg-color, #ffffff);
+  --app-button: var(--tg-theme-button-color, #2481cc);
+  --app-button-text: var(--tg-theme-button-text-color, #ffffff);
+  --app-destructive: var(--tg-theme-destructive-text-color, #ff5959);
+  --app-separator: var(--tg-theme-hint-color, #999999);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+button {
+  font-family: inherit;
+}
+
+.gray-photo {
+  filter: grayscale(1);
+}
+
+/* Номер страницы в превью */
+.page-number {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #888888;
+  font-size: 9px;
+}
+
+.safe-bottom {
+  padding-bottom: calc(var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px));
+}
+
+/* Спиннер экрана «Сервер просыпается…» */
+.spinner {
+  width: 32px;
+  height: 32px;
+  border: 3px solid var(--app-secondary);
+  border-top-color: var(--app-button);
+  border-radius: 50%;
+  animation: spinner-rotate 0.8s linear infinite;
+}
+
+@keyframes spinner-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}

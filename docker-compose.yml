@@ -1,0 +1,16 @@
+services:
+  pdf-generator:
+    build: .
+    container_name: pdf-generator
+    restart: unless-stopped
+    ports:
+      - "10000:10000"
+    env_file:
+      - .env
+    volumes:
+      # Именованный volume вместо bind-mount: bind-mount создаётся на хосте
+      # с владельцем root, а контейнер работает от uid 10001 (FIX-9).
+      - tg_jobs:/tmp/tg_generator
+
+volumes:
+  tg_jobs:

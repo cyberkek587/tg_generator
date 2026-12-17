@@ -1,0 +1,18 @@
+.env
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+web/node_modules/
+web/dist/
+
+# служебные каталоги песочницы
+skills/
+upload/
+tool-results/
+.env.test
