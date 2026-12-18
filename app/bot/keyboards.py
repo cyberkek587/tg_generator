@@ -71,3 +71,11 @@ def constructor_keyboard(session=None) -> types.InlineKeyboardMarkup:
     markup = types.InlineKeyboardMarkup()
     markup.add(_webapp_button(BTN_CONSTRUCTOR, from_chat))
     return markup
+
+
+def pdf_editor_keyboard(token: str, chat_id: int) -> types.InlineKeyboardMarkup:
+    """Открывает Mini App для редактирования загруженного PDF."""
+    url = f"{webapp_url()}?pdf_edit={token}&chat_id={chat_id}"
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("✏️ Редактор", web_app=types.WebAppInfo(url=url)))
+    return markup

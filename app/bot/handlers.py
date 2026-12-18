@@ -12,6 +12,7 @@ v3.3:
 """
 
 import logging
+import os
 import threading
 import time
 from dataclasses import replace
@@ -20,7 +21,7 @@ from functools import wraps
 import telebot.types as types
 
 from app.bot import bot
-from app.bot.keyboards import constructor_keyboard, retry_keyboard, webapp_keyboard
+from app.bot.keyboards import constructor_keyboard, pdf_editor_keyboard, retry_keyboard, webapp_keyboard
 from app.bot.panel import panel_keyboard, render_panel
 from app.bot.sessions import chat_state_lock, get_session, is_building, mark_building, reset_session
 from app.bot.texts import (
@@ -51,7 +52,7 @@ from app.bot.texts import (
     TOAST_RESET,
     UNKNOWN_COMMAND,
 )
-from app.config import ALLOWED_USERS, APP_URL, MAX_PHOTOS
+from app.config import ALLOWED_USERS, APP_URL, MAX_FILE_BYTES, MAX_PHOTOS
 from app.services.jobs import (
     JobRecord,
     rebuild,
@@ -61,6 +62,7 @@ from app.services.jobs import (
     submit_job,
 )
 from app.services.pdf import PdfOptions
+from app.storage import create_job_dir, remove_job
 
 logger = logging.getLogger("tg_generator.handlers")
 
@@ -284,10 +286,67 @@ def handle_photo(message):
 @check_authorization
 def handle_document(message):
     mime = (getattr(message.document, "mime_type", "") or "").lower()
+    filename = (getattr(message.document, "file_name", "") or "").lower()
+    if mime == "application/pdf" or filename.endswith(".pdf"):
+        _receive_pdf(message)
+        return
     if not mime.startswith("image/"):
         _send(message.chat.id, ERROR_FILE_TYPE)
         return
     _receive_file(message, message.document.file_id)
+
+
+def _receive_pdf(message) -> None:
+    """Сохраняет PDF в изолированный каталог и предлагает открыть редактор."""
+    chat_id = message.chat.id
+    if getattr(message.chat, "type", "private") != "private":
+        _send(chat_id, "📄 Для редактирования PDF отправьте файл боту в личный чат.")
+        return
+    token = None
+    job_id = None
+    try:
+        file_info = bot.get_file(message.document.file_id)
+        import io
+
+        from pypdf import PdfReader
+
+        from app.services.pdf_editor import create_pdf_token, pdf_job_id, register_pdf
+        from app.services.tg_files import download_file_from_telegram
+
+        token = create_pdf_token(message.document.file_id, chat_id, message.from_user.id)
+        job_id = pdf_job_id(token)
+
+        if getattr(file_info, "file_size", 0) and file_info.file_size > MAX_FILE_BYTES:
+            raise ValueError("PDF exceeds upload limit")
+        data = download_file_from_telegram(file_info.file_path)
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError("PDF exceeds upload limit")
+        reader = PdfReader(io.BytesIO(data), strict=False)
+        if not reader.pages or len(reader.pages) > 300:
+            raise ValueError("unsupported PDF page count")
+        job_dir = create_job_dir(job_id)
+        path = os.path.join(job_dir, "source.pdf")
+        with open(path, "wb") as handle:
+            handle.write(data)
+        register_pdf(token, chat_id, message.from_user.id, path)
+        sent_id = _send(
+            chat_id,
+            f"📄 PDF загружен · {len(reader.pages)} стр. Откройте редактор:",
+            reply_markup=pdf_editor_keyboard(token, chat_id),
+        )
+        if sent_id is None:
+            from app.services.pdf_editor import discard_pdf
+
+            discard_pdf(token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Cannot prepare PDF editor for chat %s: %s", chat_id, exc)
+        if token:
+            from app.services.pdf_editor import discard_pdf
+
+            discard_pdf(token)
+        if job_id:
+            remove_job(job_id)
+        _send(chat_id, "❌ Не удалось открыть PDF. Проверьте, что файл не повреждён, и отправьте его ещё раз.")
 
 
 # --- Команды ---

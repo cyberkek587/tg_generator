@@ -30,6 +30,7 @@ export type TgWebApp = {
   version: string
   platform: string
   initDataUnsafe: { user?: TgUser }
+  initData: string
   themeParams: Partial<TgTheme>
   colorScheme: 'light' | 'dark'
   MainButton: {

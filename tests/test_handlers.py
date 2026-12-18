@@ -23,7 +23,7 @@ from app.bot.handlers import (
 )
 from app.bot.keyboards import result_keyboard
 from app.bot.sessions import get_session, mark_building, reset_session
-from app.config import MAX_PHOTOS
+from app.config import MAX_FILE_BYTES, MAX_PHOTOS
 from app.services.jobs import BuildResult, JobRecord, registry
 from app.services.pdf import PdfOptions as PdfOpts
 
@@ -56,7 +56,7 @@ def _message(chat_id=1, text=None, file_id="file_1", caption=None, message_id=10
     )
 
 
-def _document_message(chat_id=1, mime="image/png", file_id="doc_1", message_id=11):
+def _document_message(chat_id=1, mime="image/png", file_id="doc_1", message_id=11, file_name="image.png"):
     return pytypes.SimpleNamespace(
         chat=pytypes.SimpleNamespace(id=chat_id),
         from_user=pytypes.SimpleNamespace(id=chat_id),
@@ -65,7 +65,7 @@ def _document_message(chat_id=1, mime="image/png", file_id="doc_1", message_id=1
         caption=None,
         media_group_id=None,
         photo=None,
-        document=pytypes.SimpleNamespace(file_id=file_id, mime_type=mime),
+        document=pytypes.SimpleNamespace(file_id=file_id, mime_type=mime, file_name=file_name),
         content_type="document",
     )
 
@@ -100,6 +100,67 @@ def test_photo_is_added_and_panel_sent():
     assert session.photos == ["file_1"]
     assert "📄" in send.call_args[0][1]
     assert session.panel_msg_id == 100
+
+
+def test_pdf_document_registers_editor_and_does_not_enter_photo_panel():
+    message = _document_message(chat_id=901, mime="application/pdf", file_name="source.pdf")
+    file_info = pytypes.SimpleNamespace(file_path="documents/source.pdf", file_size=128)
+    with (
+        mock.patch("app.bot.bot.get_file", return_value=file_info),
+        mock.patch("app.services.tg_files.download_file_from_telegram", return_value=_valid_pdf()),
+        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.handlers._send") as send,
+    ):
+        handle_document(message)
+    register.assert_called_once()
+    assert register.call_args.args[1:3] == (901, 901)
+    args, kwargs = send.call_args
+    assert args[0] == 901
+    assert "1 стр." in args[1]
+    buttons = kwargs["reply_markup"].keyboard[0][0]
+    assert buttons.text == "✏️ Редактор"
+    assert "pdf_edit=" in buttons.web_app.url
+    assert "chat_id=901" in buttons.web_app.url
+    assert get_session(901).photos == []
+
+
+def test_pdf_document_in_group_is_rejected_without_creating_editor(monkeypatch):
+    message = _document_message(chat_id=-901, mime="application/pdf", file_name="source.pdf")
+    message.chat.type = "group"
+    with (
+        mock.patch("app.bot.bot.get_file") as get_file,
+        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.handlers._send") as send,
+    ):
+        handle_document(message)
+    get_file.assert_not_called()
+    register.assert_not_called()
+    assert "личный чат" in send.call_args.args[1]
+
+
+def test_oversized_pdf_is_rejected_before_download_or_registration():
+    message = _document_message(chat_id=902, mime="application/pdf", file_name="large.pdf")
+    file_info = pytypes.SimpleNamespace(file_path="documents/large.pdf", file_size=MAX_FILE_BYTES + 1)
+    with (
+        mock.patch("app.bot.bot.get_file", return_value=file_info),
+        mock.patch("app.services.tg_files.download_file_from_telegram") as download,
+        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.handlers._send") as send,
+    ):
+        handle_document(message)
+    download.assert_not_called()
+    register.assert_not_called()
+    assert "Не удалось открыть PDF" in send.call_args.args[1]
+
+
+def _valid_pdf():
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    output = __import__("io").BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 def test_panel_moves_below_new_photos():
@@ -196,7 +257,7 @@ def test_image_document_is_accepted():
 def test_non_image_document_is_rejected():
     reset_session(10)
     with mock.patch("app.bot.bot.send_message") as send:
-        handle_document(_document_message(10, mime="application/pdf"))
+        handle_document(_document_message(10, mime="application/msword", file_name="report.doc"))
     assert "не фото" in send.call_args[0][1]
     assert get_session(10).photos == []
 

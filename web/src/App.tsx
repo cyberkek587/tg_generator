@@ -15,6 +15,7 @@ import Editor from './screens/Editor'
 import SettingsSheet from './screens/Settings'
 import Preview from './screens/Preview'
 import Sending from './screens/Sending'
+import PdfEditor from './screens/PdfEditor'
 
 const SETTINGS_AUTOSAVE_DEBOUNCE_MS = 500
 
@@ -22,6 +23,9 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const initialized = useRef(false)
   const [meRetry, setMeRetry] = useState(0)
+  const searchParams = new URLSearchParams(window.location.search)
+  const pdfEditToken = searchParams.get('pdf_edit')
+  const isPdfEditor = Boolean(pdfEditToken)
   // Редактор открыт из чата и фото импортированы: после отправки сессия чата очищается
   const fromChatRef = useRef(false)
 
@@ -91,7 +95,7 @@ export default function App() {
 
   // --- Старт: настройки, черновик и мост «чат → конструктор» (FIX-6) ---
   useEffect(() => {
-    if (initialized.current) return
+    if (isPdfEditor || initialized.current) return
     initialized.current = true
     let cancelled = false
 
@@ -181,11 +185,11 @@ export default function App() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [isPdfEditor])
 
   // --- Автосохранение черновика (debounce 500 мс) ---
   useEffect(() => {
-    if (!state.photos.length && !state.title) return
+    if (isPdfEditor || (!state.photos.length && !state.title)) return
     const timer = setTimeout(() => {
       const draft: Draft = {
         title: state.title,
@@ -203,7 +207,7 @@ export default function App() {
       persistSettings(state.settings)
     }, SETTINGS_AUTOSAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [state.photos, state.title, state.settings])
+  }, [isPdfEditor, state.photos, state.title, state.settings])
 
   // --- MainButton ---
   const mainButton = useMemo(() => {
@@ -452,6 +456,11 @@ export default function App() {
   }
 
   const screen = state.allowed === false ? 'home' : state.screen
+
+  if (pdfEditToken && state.allowed) {
+    const pdfChatId = Number(searchParams.get('chat_id'))
+    return <PdfEditor token={pdfEditToken} chatId={pdfChatId} />
+  }
 
   if (screen === 'loading') {
     return (

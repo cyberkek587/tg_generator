@@ -15,6 +15,7 @@ from app.bot import (
 from app.bot.sessions import cleanup_expired
 from app.config import RENDER_EXTERNAL_URL, USE_POLLING
 from app.services.jobs import registry
+from app.services.pdf_editor import cleanup_pdf_edits
 from app.storage import cleanup_jobs, ensure_layout
 
 logging.basicConfig(level=logging.INFO)
@@ -50,12 +51,14 @@ async def lifespan(_: FastAPI):
                 removed_jobs = cleanup_jobs()
                 removed_sessions = cleanup_expired()
                 removed_records = registry.cleanup()
-                if removed_jobs or removed_sessions or removed_records:
+                removed_pdf_edits = cleanup_pdf_edits()
+                if removed_jobs or removed_sessions or removed_records or removed_pdf_edits:
                     logger.info(
-                        "Cleanup: jobs=%d sessions=%d records=%d",
+                        "Cleanup: jobs=%d sessions=%d records=%d pdf_editors=%d",
                         removed_jobs,
                         removed_sessions,
                         removed_records,
+                        removed_pdf_edits,
                     )
             except Exception:  # noqa: BLE001 - уборка не должна ронять процесс
                 logger.exception("Cleanup failed")
