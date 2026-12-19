@@ -52,3 +52,21 @@ def test_pdf_editor_api_routes_are_registered():
     assert "/api/pdf_editor" in registered
     assert "/api/pdf_editor/{page_index}" in registered
     assert "/api/pdf_editor/finish" in registered
+
+
+DRAG_SCREENS = ("web/src/screens/Grid.tsx", "web/src/screens/PdfEditor.tsx")
+
+
+def test_drag_listeners_are_bound_only_to_the_handle():
+    """Перетаскивание стартует только с ручки: квадратик на плитке, плашка на карточке.
+
+    Если развесить ``listeners`` и ``touch-action: none`` на всю карточку, свайп по
+    ней тянет карточку вместо прокрутки списка.
+    """
+    for name in DRAG_SCREENS:
+        source = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+        handles = re.findall(r"<[a-z]+\b[^>]*ref=\{setActivatorNodeRef\}[^>]*>", source)
+        assert len(handles) == 1, f"{name}: ожидается ровно одна ручка перетаскивания"
+        assert "{...listeners}" in handles[0], f"{name}: listeners должны стоять на ручке"
+        assert "touch-none" in handles[0], f"{name}: без touch-action: none ручка не удержит свайп"
+        assert source.count("{...listeners}") == 1, f"{name}: listeners есть и вне ручки"

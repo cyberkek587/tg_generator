@@ -14,8 +14,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import PhotoTile from "../components/PhotoTile";
 import EmptyState from "../components/EmptyState";
+import Grip from "../components/Grip";
 import { useApp } from "../App";
-import { totalSizeMb, type Photo } from "../state/store";
+import { type Photo } from "../state/store";
 import {
     editFromCrop,
     makeThumbUrl,
@@ -41,21 +42,30 @@ function SortableTile({
     gray: boolean;
     onOpen: () => void;
 }) {
-    const { attributes, listeners, setNodeRef, transform, transition } =
+    const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition } =
         useSortable({ id: photo.id });
     return (
         <div
             ref={setNodeRef}
             style={{ transform: CSS.Transform.toString(transform), transition }}
-            {...attributes}
-            {...listeners}
-            className="touch-none"
         >
+            {/* touch-action: none только на ручке: свайп по фото прокручивает список, а не тянет плитку */}
             <PhotoTile
                 photo={photo}
                 index={index}
                 gray={gray}
                 onClick={onOpen}
+                handle={
+                    <span
+                        ref={setActivatorNodeRef}
+                        {...attributes}
+                        {...listeners}
+                        aria-label={`Перетащить фото ${index + 1}`}
+                        className="absolute bottom-1 right-1 flex h-8 w-8 cursor-grab touch-none select-none items-center justify-center rounded-md bg-black/60 text-white active:cursor-grabbing"
+                    >
+                        <Grip className="opacity-100" />
+                    </span>
+                }
             />
         </div>
     );
@@ -183,11 +193,7 @@ export default function Grid({ onAdd, onOpenEditor }: Props) {
                     className="flex items-center justify-between gap-2 text-sm"
                     style={{ color: "var(--app-hint)" }}
                 >
-                    <span className="shrink-0">
-                        {state.photos.length} фото · ~
-                        {totalSizeMb(state.photos).toFixed(1).replace(".", ",")}{" "}
-                        МБ
-                    </span>
+                    <span className="shrink-0">{state.photos.length} фото</span>
                     {selectMode ? (
                         <div className="flex gap-2">
                             <button
@@ -336,7 +342,8 @@ export default function Grid({ onAdd, onOpenEditor }: Props) {
                         className="text-xs"
                         style={{ color: "var(--app-hint)" }}
                     >
-                        Нажмите на фото — редактор. Перетащите — новый порядок.
+                        Нажмите на фото — редактор. Перетащите за квадратик внизу —
+                        новый порядок.
                     </div>
                     <DndContext
                         sensors={sensors}

@@ -150,11 +150,6 @@ export function useStore(): StoreContextValue {
   return value
 }
 
-export function totalSizeMb(photos: Photo[]): number {
-  const bytes = photos.reduce((sum, photo) => sum + (photo.compressed?.size ?? 0), 0)
-  return bytes / 1024 / 1024
-}
-
 export function usePages(): number {
   const { state } = useStore()
   return useMemo(() => Math.max(1, Math.ceil(state.photos.length / state.settings.perPage)), [state.photos, state.settings.perPage])

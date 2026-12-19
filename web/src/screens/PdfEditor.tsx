@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
+import Grip from '../components/Grip'
 import { showConfirmBox } from '../lib/popup'
 import { tg } from '../tg'
 
@@ -14,20 +15,6 @@ function pageWord(count: number): string {
   if (last === 1) return 'страница'
   if (last >= 2 && last <= 4) return 'страницы'
   return 'страниц'
-}
-
-/** Значок «ручки» перетаскивания в нижней части карточки. */
-function Grip() {
-  return (
-    <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true" className="opacity-60">
-      <circle cx="2" cy="2" r="1.5" />
-      <circle cx="8" cy="2" r="1.5" />
-      <circle cx="2" cy="8" r="1.5" />
-      <circle cx="8" cy="8" r="1.5" />
-      <circle cx="2" cy="14" r="1.5" />
-      <circle cx="8" cy="14" r="1.5" />
-    </svg>
-  )
 }
 
 function SortablePage({ page, position, token, chatId, selectionMode, selected, onToggle }: {
