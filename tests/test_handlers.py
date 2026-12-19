@@ -23,7 +23,8 @@ from app.bot.handlers import (
 )
 from app.bot.keyboards import result_keyboard
 from app.bot.sessions import get_session, mark_building, reset_session
-from app.config import MAX_FILE_BYTES, MAX_PHOTOS
+from app.config import MAX_FILE_BYTES, MAX_FILE_MB, MAX_PHOTOS
+from app.services import pdf_editor
 from app.services.jobs import BuildResult, JobRecord, registry
 from app.services.pdf import PdfOptions as PdfOpts
 
@@ -56,7 +57,9 @@ def _message(chat_id=1, text=None, file_id="file_1", caption=None, message_id=10
     )
 
 
-def _document_message(chat_id=1, mime="image/png", file_id="doc_1", message_id=11, file_name="image.png"):
+def _document_message(
+    chat_id=1, mime="image/png", file_id="doc_1", message_id=11, file_name="image.png", file_size=128
+):
     return pytypes.SimpleNamespace(
         chat=pytypes.SimpleNamespace(id=chat_id),
         from_user=pytypes.SimpleNamespace(id=chat_id),
@@ -65,7 +68,7 @@ def _document_message(chat_id=1, mime="image/png", file_id="doc_1", message_id=1
         caption=None,
         media_group_id=None,
         photo=None,
-        document=pytypes.SimpleNamespace(file_id=file_id, mime_type=mime, file_name=file_name),
+        document=pytypes.SimpleNamespace(file_id=file_id, mime_type=mime, file_name=file_name, file_size=file_size),
         content_type="document",
     )
 
@@ -107,13 +110,15 @@ def test_pdf_document_registers_editor_and_does_not_enter_photo_panel():
     file_info = pytypes.SimpleNamespace(file_path="documents/source.pdf", file_size=128)
     with (
         mock.patch("app.bot.bot.get_file", return_value=file_info),
-        mock.patch("app.services.tg_files.download_file_from_telegram", return_value=_valid_pdf()),
-        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.handlers.download_file_from_telegram", return_value=_valid_pdf()),
+        mock.patch("app.bot.handlers.register_pdf") as register,
         mock.patch("app.bot.handlers._send") as send,
     ):
         handle_document(message)
     register.assert_called_once()
     assert register.call_args.args[1:3] == (901, 901)
+    # Имя файла едет внутри подписанного токена — по нему называется результат редактора
+    assert pdf_editor._token_claims(register.call_args.args[0])["n"] == "source.pdf"
     args, kwargs = send.call_args
     assert args[0] == 901
     assert "1 стр." in args[1]
@@ -129,7 +134,7 @@ def test_pdf_document_in_group_is_rejected_without_creating_editor(monkeypatch):
     message.chat.type = "group"
     with (
         mock.patch("app.bot.bot.get_file") as get_file,
-        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.handlers.register_pdf") as register,
         mock.patch("app.bot.handlers._send") as send,
     ):
         handle_document(message)
@@ -139,18 +144,24 @@ def test_pdf_document_in_group_is_rejected_without_creating_editor(monkeypatch):
 
 
 def test_oversized_pdf_is_rejected_before_download_or_registration():
-    message = _document_message(chat_id=902, mime="application/pdf", file_name="large.pdf")
-    file_info = pytypes.SimpleNamespace(file_path="documents/large.pdf", file_size=MAX_FILE_BYTES + 1)
+    """Больше лимита Bot API: отказ до getFile — иначе Telegram отвечает «file is too big»,
+    а пользователь получает совет проверить файл."""
+    message = _document_message(
+        chat_id=902, mime="application/pdf", file_name="large.pdf", file_size=MAX_FILE_BYTES + 1
+    )
     with (
-        mock.patch("app.bot.bot.get_file", return_value=file_info),
-        mock.patch("app.services.tg_files.download_file_from_telegram") as download,
-        mock.patch("app.services.pdf_editor.register_pdf") as register,
+        mock.patch("app.bot.bot.get_file") as get_file,
+        mock.patch("app.bot.handlers.download_file_from_telegram") as download,
+        mock.patch("app.bot.handlers.register_pdf") as register,
         mock.patch("app.bot.handlers._send") as send,
     ):
         handle_document(message)
+    get_file.assert_not_called()
     download.assert_not_called()
     register.assert_not_called()
-    assert "Не удалось открыть PDF" in send.call_args.args[1]
+    text = send.call_args.args[1]
+    assert f"больше {MAX_FILE_MB} МБ" in text
+    assert "повреждён" not in text
 
 
 def _valid_pdf():

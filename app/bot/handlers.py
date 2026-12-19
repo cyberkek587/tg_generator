@@ -11,6 +11,7 @@ v3.3:
   при любой ошибке — чат не «зависает».
 """
 
+import io
 import logging
 import os
 import threading
@@ -19,6 +20,7 @@ from dataclasses import replace
 from functools import wraps
 
 import telebot.types as types
+from pypdf import PdfReader
 
 from app.bot import bot
 from app.bot.keyboards import constructor_keyboard, pdf_editor_keyboard, retry_keyboard, webapp_keyboard
@@ -52,7 +54,7 @@ from app.bot.texts import (
     TOAST_RESET,
     UNKNOWN_COMMAND,
 )
-from app.config import ALLOWED_USERS, APP_URL, MAX_FILE_BYTES, MAX_PHOTOS
+from app.config import ALLOWED_USERS, APP_URL, MAX_FILE_BYTES, MAX_FILE_MB, MAX_PHOTOS
 from app.services.jobs import (
     JobRecord,
     rebuild,
@@ -62,6 +64,8 @@ from app.services.jobs import (
     submit_job,
 )
 from app.services.pdf import PdfOptions
+from app.services.pdf_editor import PDF_EDIT_MAX_PAGES, create_pdf_token, discard_pdf, pdf_job_id, register_pdf
+from app.services.tg_files import download_file_from_telegram
 from app.storage import create_job_dir, remove_job
 
 logger = logging.getLogger("tg_generator.handlers")
@@ -302,27 +306,27 @@ def _receive_pdf(message) -> None:
     if getattr(message.chat, "type", "private") != "private":
         _send(chat_id, "📄 Для редактирования PDF отправьте файл боту в личный чат.")
         return
+    # Bot API не отдаёт ботам файлы больше MAX_FILE_BYTES: размер проверяем до getFile, иначе
+    # отказ придёт от Telegram, а пользователь получит совет «проверьте, что файл не повреждён».
+    if (getattr(message.document, "file_size", 0) or 0) > MAX_FILE_BYTES:
+        _send(
+            chat_id,
+            f"❌ PDF больше {MAX_FILE_MB} МБ — Telegram не даёт ботам скачивать такие файлы. Пришлите его поменьше.",
+        )
+        return
     token = None
     job_id = None
     try:
         file_info = bot.get_file(message.document.file_id)
-        import io
-
-        from pypdf import PdfReader
-
-        from app.services.pdf_editor import create_pdf_token, pdf_job_id, register_pdf
-        from app.services.tg_files import download_file_from_telegram
-
-        token = create_pdf_token(message.document.file_id, chat_id, message.from_user.id)
+        source_name = getattr(message.document, "file_name", "") or ""
+        token = create_pdf_token(message.document.file_id, chat_id, message.from_user.id, source_name)
         job_id = pdf_job_id(token)
 
-        if getattr(file_info, "file_size", 0) and file_info.file_size > MAX_FILE_BYTES:
-            raise ValueError("PDF exceeds upload limit")
         data = download_file_from_telegram(file_info.file_path)
         if len(data) > MAX_FILE_BYTES:
             raise ValueError("PDF exceeds upload limit")
         reader = PdfReader(io.BytesIO(data), strict=False)
-        if not reader.pages or len(reader.pages) > 300:
+        if not reader.pages or len(reader.pages) > PDF_EDIT_MAX_PAGES:
             raise ValueError("unsupported PDF page count")
         job_dir = create_job_dir(job_id)
         path = os.path.join(job_dir, "source.pdf")
@@ -335,14 +339,10 @@ def _receive_pdf(message) -> None:
             reply_markup=pdf_editor_keyboard(token, chat_id),
         )
         if sent_id is None:
-            from app.services.pdf_editor import discard_pdf
-
             discard_pdf(token)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Cannot prepare PDF editor for chat %s: %s", chat_id, exc)
         if token:
-            from app.services.pdf_editor import discard_pdf
-
             discard_pdf(token)
         if job_id:
             remove_job(job_id)

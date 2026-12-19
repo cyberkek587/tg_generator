@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -21,6 +22,8 @@ from app.storage import create_job_dir, job_dir
 
 PDF_EDIT_TTL = 24 * 60 * 60
 PDF_EDIT_MAX_PAGES = 300
+PDF_EDIT_NAME_CHARS = 60  # keeps the signed token (and the button URL) short
+_DATE_PREFIX = re.compile(r"^\d{2}\.\d{2}\.\d{4}_")
 _guard = threading.RLock()
 # PDFium's native library is not thread-safe: serialise all calls within the process.
 _render_slots = threading.BoundedSemaphore(1)
@@ -29,12 +32,16 @@ _document_locks: dict[str, threading.RLock] = {}
 _active_documents: dict[str, int] = {}
 
 
-def create_pdf_token(file_id: str, chat_id: int, user_id: int) -> str:
-    """Stateless signed reference; lets a sleeping Render instance recover the source from Telegram."""
-    payload = json.dumps(
-        {"f": file_id, "c": chat_id, "u": user_id, "e": int(time.time()) + PDF_EDIT_TTL},
-        separators=(",", ":"),
-    ).encode()
+def create_pdf_token(file_id: str, chat_id: int, user_id: int, name: str = "") -> str:
+    """Stateless signed reference; lets a sleeping Render instance recover the source from Telegram.
+
+    ``name`` (the uploaded file name) travels inside the token, so the result can be named after
+    the source even when the in-memory registry is gone.
+    """
+    claims = {"f": file_id, "c": chat_id, "u": user_id, "e": int(time.time()) + PDF_EDIT_TTL}
+    if name:
+        claims["n"] = name[:PDF_EDIT_NAME_CHARS]
+    payload = json.dumps(claims, separators=(",", ":"), ensure_ascii=False).encode()
     encoded = base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
     signature = hmac.new(BOT_TOKEN.encode(), encoded.encode(), hashlib.sha256).digest()
     signed = base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
@@ -233,6 +240,15 @@ def render_page(path: str, page_index: int) -> bytes:
             document.close()
 
 
+def result_filename(token: str) -> str:
+    """Output name in the bot's ``ДД.ММ.ГГГГ_подпись.pdf`` style: the source name plus ``_ред``."""
+    source = str((_token_claims(token) or {}).get("n") or "")
+    stem = _DATE_PREFIX.sub("", os.path.splitext(source)[0]).strip()
+    if not stem:
+        return get_safe_filename("редактированный_документ")
+    return get_safe_filename(f"{stem}_ред")
+
+
 def export_pdf(token: str, chat_id: int, user_id: int, page_order: list[int]) -> bool:
     with pdf_session(token, chat_id, user_id) as item:
         if not item:
@@ -258,7 +274,7 @@ def export_pdf(token: str, chat_id: int, user_id: int, page_order: list[int]) ->
         send_document(
             chat_id,
             pdf_bytes,
-            get_safe_filename("редактированный_документ"),
+            result_filename(token),
             f"✅ PDF готов · {len(page_order)} стр.",
         )
         return True

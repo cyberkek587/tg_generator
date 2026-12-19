@@ -16,6 +16,20 @@ function pageWord(count: number): string {
   return 'страниц'
 }
 
+/** Значок «ручки» перетаскивания в нижней части карточки. */
+function Grip() {
+  return (
+    <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true" className="opacity-60">
+      <circle cx="2" cy="2" r="1.5" />
+      <circle cx="8" cy="2" r="1.5" />
+      <circle cx="2" cy="8" r="1.5" />
+      <circle cx="8" cy="8" r="1.5" />
+      <circle cx="2" cy="14" r="1.5" />
+      <circle cx="8" cy="14" r="1.5" />
+    </svg>
+  )
+}
+
 function SortablePage({ page, position, token, chatId, selectionMode, selected, onToggle }: {
   page: number
   position: number
@@ -25,7 +39,10 @@ function SortablePage({ page, position, token, chatId, selectionMode, selected, 
   selected: boolean
   onToggle: () => void
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: page, disabled: selectionMode })
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition } = useSortable({
+    id: page,
+    disabled: selectionMode,
+  })
   const elementRef = useRef<HTMLElement | null>(null)
   const [visible, setVisible] = useState(false)
   const [thumbnail, setThumbnail] = useState('')
@@ -73,9 +90,19 @@ function SortablePage({ page, position, token, chatId, selectionMode, selected, 
     }
   }, [visible, page, chatId, token])
 
+  const number = (
+    <strong>{position + 1} <span className="font-normal opacity-60">(стр. {page + 1})</span></strong>
+  )
+  const picture = (
+    <span className="flex aspect-[3/4] w-full items-center justify-center bg-white">
+      {thumbnail && thumbnail !== 'error'
+        ? <img src={thumbnail} alt={`Страница ${page + 1}`} draggable={false} className="h-full w-full object-contain" />
+        : <span className="text-xs text-gray-500">{thumbnail === 'error' ? 'Ошибка загрузки' : 'Загрузка…'}</span>}
+    </span>
+  )
+
   return (
-    <button
-      type="button"
+    <div
       ref={setCardRef}
       style={{
         transform: CSS.Transform.toString(transform),
@@ -83,27 +110,34 @@ function SortablePage({ page, position, token, chatId, selectionMode, selected, 
         borderColor: selectionMode && selected ? 'var(--app-button)' : 'var(--app-hint)',
         background: 'var(--app-secondary)',
       }}
-      {...(selectionMode ? {} : attributes)}
-      {...(selectionMode ? {} : listeners)}
-      onClick={selectionMode ? onToggle : undefined}
-      role={selectionMode ? 'checkbox' : undefined}
-      aria-checked={selectionMode ? selected : undefined}
-      className={`relative w-full touch-none overflow-hidden rounded-xl border-2 text-left ${selectionMode && !selected ? 'opacity-70' : ''}`}
+      className={`relative w-full overflow-hidden rounded-xl border-2 text-left ${selectionMode && !selected ? 'opacity-70' : ''}`}
     >
-      <div className="flex aspect-[3/4] w-full items-center justify-center bg-white">
-        {thumbnail && thumbnail !== 'error'
-          ? <img src={thumbnail} alt={`Страница ${page + 1}`} className="h-full w-full object-contain" />
-          : <span className="text-xs text-gray-500">{thumbnail === 'error' ? 'Ошибка загрузки' : 'Загрузка…'}</span>}
-      </div>
-      <div className="flex items-center justify-between gap-1 p-2 text-sm">
-        <strong>{position + 1} <span className="font-normal opacity-60">(стр. {page + 1})</span></strong>
-      </div>
+      {selectionMode ? (
+        <button type="button" role="checkbox" aria-checked={selected} onClick={onToggle} className="block w-full text-left">
+          {picture}
+          <span className="block p-2 text-sm">{number}</span>
+        </button>
+      ) : (
+        <>
+          {picture}
+          {/* touch-action: none только на ручке: свайп по миниатюре прокручивает список, а не тянет страницу */}
+          <span
+            ref={setActivatorNodeRef}
+            className="flex h-9 cursor-grab touch-none select-none items-center justify-between px-2 text-sm active:cursor-grabbing"
+            {...attributes}
+            {...listeners}
+          >
+            {number}
+            <Grip />
+          </span>
+        </>
+      )}
       {selectionMode && (
         <span className={`absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border-2 ${
           selected ? 'border-[var(--app-button)] bg-[var(--app-button)]' : 'border-white bg-black/40'
         } text-[11px] text-white`}>{selected ? '✓' : ''}</span>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -179,8 +213,8 @@ export default function PdfEditor({ token, chatId }: Props) {
       })
       const result = await response.json() as { success: boolean; error?: string }
       if (!response.ok || !result.success) throw new Error(result.error || 'Не удалось отправить PDF.')
+      // Как в конструкторе фото: документ приходит в чат, и этого достаточно — попап перед close() не нужен.
       tg?.HapticFeedback?.notificationOccurred('success')
-      tg?.showPopup?.({ message: 'Готово! PDF отправлен в этот чат.' })
       tg?.close()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Ошибка формирования PDF')
@@ -201,61 +235,81 @@ export default function PdfEditor({ token, chatId }: Props) {
     />
   )), [order, token, chatId, selectMode, selection])
 
+  const toolbarButton = 'rounded-lg px-2.5 py-1'
+  const footerButton = 'flex-1 rounded-xl px-3 py-3'
+  const secondaryStyle = { background: 'var(--app-secondary)', color: 'var(--app-text)' }
+
   return (
-    <div className="safe-bottom flex h-full flex-col gap-3 overflow-y-auto px-4 pb-6 pt-4" style={{ color: 'var(--app-text)' }}>
-      <div>
+    <div className="safe-bottom flex h-full flex-col gap-3 px-4 pt-4" style={{ color: 'var(--app-text)' }}>
+      <div className="shrink-0">
         <h1 className="text-lg font-semibold">Редактор PDF</h1>
-        <p className="text-sm opacity-70">Перетаскивайте страницы, чтобы изменить порядок, или удаляйте ненужные. Порядок сверху вниз.</p>
+        <p className="text-sm opacity-70">Тяните страницу за значок внизу карточки — измените порядок. «Выбрать» — удаление ненужных страниц. Порядок сверху вниз.</p>
       </div>
-      {error && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-sm text-red-500">{error}</p>}
-      {!count && !error && <p className="text-sm opacity-70">Загружаю страницы…</p>}
+      {error && <p role="alert" className="shrink-0 rounded-lg bg-red-500/10 p-3 text-sm text-red-500">{error}</p>}
+      {/* Прокручивается только сетка: счётчик и кнопки остаются на экране и в длинном документе. */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {!count && !error && <p className="text-sm opacity-70">Загружаю страницы…</p>}
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={() => {
+            tg?.disableVerticalSwipes?.()
+            tg?.HapticFeedback?.selectionChanged()
+          }}
+          onDragEnd={({ active, over }) => {
+            tg?.enableVerticalSwipes?.()
+            if (!over || active.id === over.id) return
+            setOrder((previous) => arrayMove(previous, previous.indexOf(Number(active.id)), previous.indexOf(Number(over.id))))
+          }}
+          onDragCancel={() => tg?.enableVerticalSwipes?.()}
+        >
+          <SortableContext items={order} strategy={rectSortingStrategy}>
+            <div className="grid grid-cols-3 gap-2 pb-6">{pageCards}</div>
+          </SortableContext>
+        </DndContext>
+      </div>
       {!!count && (
-        <div className="flex items-center justify-between gap-2 text-sm" style={{ color: 'var(--app-hint)' }}>
-          <span>{order.length} {pageWord(order.length)} · из {count}</span>
+        <div className="flex shrink-0 items-center justify-between gap-2 text-sm" style={{ color: 'var(--app-hint)' }}>
+          <span>{selectMode ? `Выбрано ${selection.size} из ${order.length}` : `${order.length} ${pageWord(order.length)} · из ${count}`}</span>
           {selectMode ? (
-            <div className="flex gap-2">
-              <button type="button" className="rounded-lg px-2.5 py-1" style={{ background: 'var(--app-secondary)', color: 'var(--app-text)' }}
-                onClick={() => setSelection(allSelected ? new Set() : new Set(order))}>
-                {allSelected ? 'Снять все' : 'Все'}
-              </button>
-              <button type="button" className="rounded-lg px-2.5 py-1" style={{ background: 'var(--app-button)', color: 'var(--app-button-text)' }} onClick={exitSelect}>Готово</button>
-            </div>
+            <button
+              type="button"
+              className={toolbarButton}
+              style={secondaryStyle}
+              onClick={() => setSelection(allSelected ? new Set() : new Set(order))}
+            >
+              {allSelected ? 'Снять все' : 'Все'}
+            </button>
           ) : (
-            <button type="button" className="rounded-lg px-2.5 py-1" style={{ background: 'var(--app-secondary)', color: 'var(--app-text)' }} onClick={() => setSelectMode(true)}>Выбрать</button>
+            <button type="button" className={toolbarButton} style={secondaryStyle} onClick={() => setSelectMode(true)}>
+              Выбрать
+            </button>
           )}
         </div>
       )}
-      {selectMode && (
-        <button
-          type="button"
-          disabled={!selection.size || selection.size === order.length}
-          className="w-full rounded-xl py-2 text-sm font-semibold disabled:opacity-40"
-          style={{ background: 'var(--app-destructive)', color: '#fff' }}
-          onClick={() => void removeSelected()}
-        >Удалить ({selection.size})</button>
+      {selectMode ? (
+        <div className="flex shrink-0 gap-3">
+          <button type="button" onClick={exitSelect} className={footerButton} style={{ background: 'var(--app-secondary)' }}>Отмена</button>
+          <button
+            type="button"
+            disabled={!selection.size || selection.size === order.length}
+            onClick={() => void removeSelected()}
+            className={`${footerButton} font-semibold disabled:opacity-40`}
+            style={{ background: 'var(--app-destructive)', color: '#fff' }}
+          >Удалить ({selection.size})</button>
+        </div>
+      ) : (
+        <div className="flex shrink-0 gap-3">
+          <button type="button" disabled={busy} onClick={() => tg?.close()} className={footerButton} style={{ background: 'var(--app-secondary)' }}>Отмена</button>
+          <button
+            type="button"
+            disabled={busy || !order.length || !count}
+            onClick={() => void finish()}
+            className={`${footerButton} font-semibold disabled:opacity-50`}
+            style={{ background: 'var(--app-button)', color: 'var(--app-button-text)' }}
+          >{busy ? 'Отправляю…' : 'Готово'}</button>
+        </div>
       )}
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragStart={() => {
-          tg?.disableVerticalSwipes?.()
-          tg?.HapticFeedback?.selectionChanged()
-        }}
-        onDragEnd={({ active, over }) => {
-          tg?.enableVerticalSwipes?.()
-          if (!over || active.id === over.id) return
-          setOrder((previous) => arrayMove(previous, previous.indexOf(Number(active.id)), previous.indexOf(Number(over.id))))
-        }}
-        onDragCancel={() => tg?.enableVerticalSwipes?.()}
-      >
-        <SortableContext items={order} strategy={rectSortingStrategy}>
-          <div className="grid grid-cols-3 gap-2">{pageCards}</div>
-        </SortableContext>
-      </DndContext>
-      <div className="mt-auto flex gap-3 pt-3">
-        <button disabled={busy} onClick={() => tg?.close()} className="flex-1 rounded-xl px-3 py-3" style={{ background: 'var(--app-secondary)' }}>Отмена</button>
-        <button disabled={busy || !order.length || !count} onClick={() => void finish()} className="flex-1 rounded-xl px-3 py-3 font-semibold disabled:opacity-50" style={{ background: 'var(--app-button)', color: 'var(--app-button-text)' }}>{busy ? 'Отправляю…' : 'Готово'}</button>
-      </div>
     </div>
   )
 }

@@ -115,6 +115,26 @@ def test_removing_every_page_is_rejected_without_sending(tmp_path, monkeypatch):
     pdf_editor.discard_pdf("token-all")
 
 
+def test_result_is_named_after_the_source_document(tmp_path, monkeypatch):
+    path = tmp_path / "source.pdf"
+    _sample_pdf(path, 2)
+    token = pdf_editor.create_pdf_token("telegram-file-id", 118, 118, "18.12.2026_Отчёт отдела.pdf")
+    pdf_editor.register_pdf(token, 118, 118, str(path))
+    sent = {}
+    monkeypatch.setattr(pdf_editor, "send_document", lambda chat, data, name, caption: sent.update(name=name))
+
+    assert pdf_editor.export_pdf(token, 118, 118, [1, 0]) is True
+    # Дата исходника заменяется датой сборки, имя и суффикс _ред остаются
+    assert sent["name"].endswith("_Отчёт_отдела_ред.pdf")
+    scan = pdf_editor.create_pdf_token("file-id", 118, 118, "scan.pdf")
+    assert pdf_editor.result_filename(scan).endswith("_scan_ред.pdf")
+    assert pdf_editor.result_filename(pdf_editor.create_pdf_token("file-id", 118, 118)).endswith(
+        "_редактированный_документ.pdf"
+    )
+    assert pdf_editor.result_filename("token-without-claims").endswith("_редактированный_документ.pdf")
+    pdf_editor.discard_pdf(token)
+
+
 def test_corrupt_pdf_is_rejected_and_does_not_create_editor_session(tmp_path):
     path = tmp_path / "corrupt.pdf"
     path.write_bytes(b"%PDF-1.7\nthis is not a PDF")
