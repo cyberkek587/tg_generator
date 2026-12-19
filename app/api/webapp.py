@@ -6,12 +6,14 @@
 """
 
 import html as html_lib
+import json
 import logging
 import os
 import re
 import uuid
+from urllib.parse import parse_qs
 
-from fastapi import File, Form, UploadFile
+from fastapi import File, Form, Header, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
 
@@ -31,11 +33,13 @@ from app.bot.texts import (
 from app.config import (
     ALLOWED_USERS,
     DEFAULT_COLOR,
+    DEFAULT_DATE_IN_FOOTER,
     DEFAULT_PAGE_NUMBERS,
     DEFAULT_PER_PAGE,
     MAX_FILE_BYTES,
     MAX_FILE_MB,
     MAX_PHOTOS,
+    TZ,
 )
 from app.services.images import prepare_image
 from app.services.jobs import JobRecord, registry, run_build, send_result, submit_job
@@ -49,6 +53,21 @@ APP_NOT_BUILT_MESSAGE = "Mini App не собран: cd web && npm run build"
 DIST_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "web", "dist"
 )
+
+
+def _pdf_editor_user(init_data: str | None) -> int | None:
+    """Return the authenticated Mini App user ID for PDF editor requests."""
+    if not init_data:
+        return None
+    from app.services.pdf_editor import verify_init_data
+
+    try:
+        user_id = int(json.loads(parse_qs(init_data)["user"][0])["id"])
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+    if (ALLOWED_USERS and user_id not in ALLOWED_USERS) or not verify_init_data(init_data, user_id):
+        return None
+    return user_id
 
 
 def register_routes(app):
@@ -87,6 +106,21 @@ def register_routes(app):
                 headers={"Cache-Control": "public, max-age=31536000, immutable"},
             )
 
+    @app.get("/app/fonts/{name}")
+    async def mini_app_font(name: str):
+        """Отдаёт встроенные шрифты предпросмотра с долгим кэшем."""
+        if name != "DejaVuSans-Bold.ttf":
+            return Response(status_code=404)
+        path = os.path.join(DIST_DIR, "fonts", name)
+        if not os.path.isfile(path):
+            return Response(status_code=404)
+        with open(path, "rb") as handle:
+            return Response(
+                content=handle.read(),
+                media_type="font/ttf",
+                headers={"Cache-Control": "public, max-age=31536000, immutable"},
+            )
+
     @app.get("/api/me")
     def me(chat_id: int):
         """Доступ и дефолты для Mini App: отказ только по белому списку.
@@ -103,6 +137,8 @@ def register_routes(app):
                 "color": DEFAULT_COLOR,
                 "per_page": DEFAULT_PER_PAGE,
                 "page_numbers": DEFAULT_PAGE_NUMBERS,
+                "date_in_footer": DEFAULT_DATE_IN_FOOTER,
+                "timezone": TZ.key,
             },
         }
 
@@ -153,6 +189,72 @@ def register_routes(app):
             data = prepare_image(data, max_side=300)
         return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
+    @app.get("/api/pdf_editor")
+    def pdf_editor_info(chat_id: int, token: str, init_data: str | None = Header(None, alias="X-Telegram-Init-Data")):
+        """Метаданные страниц PDF, доступные только исходному Telegram-чату."""
+        from app.services.pdf_editor import page_count, pdf_session
+
+        user_id = _pdf_editor_user(init_data)
+        if user_id is None:
+            return Response(status_code=403)
+        with pdf_session(token, chat_id, user_id) as item:
+            if not item:
+                return Response(status_code=404)
+            try:
+                return {"pages": page_count(item[0])}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Cannot inspect PDF editor document: %s", exc)
+                return Response(status_code=422)
+
+    @app.get("/api/pdf_editor/{page_index}")
+    def pdf_editor_page(
+        chat_id: int, token: str, page_index: int,
+        init_data: str | None = Header(None, alias="X-Telegram-Init-Data"),
+    ):
+        """Миниатюра исходной страницы для визуального редактора."""
+        from app.services.pdf_editor import pdf_session, render_page
+
+        user_id = _pdf_editor_user(init_data)
+        if user_id is None:
+            return Response(status_code=403)
+        with pdf_session(token, chat_id, user_id) as item:
+            if not item:
+                return Response(status_code=404)
+            try:
+                return Response(
+                    render_page(item[0], page_index),
+                    media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=300"},
+                )
+            except (IndexError, ValueError):
+                return Response(status_code=404)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Cannot render PDF page: %s", exc)
+                return Response(status_code=422)
+
+    @app.post("/api/pdf_editor/finish")
+    def pdf_editor_finish(
+        chat_id: int = Form(...), token: str = Form(...), pages: str = Form(...),
+        init_data: str | None = Header(None, alias="X-Telegram-Init-Data"),
+    ):
+        """Собирает и отправляет выбранные страницы в исходный чат."""
+        from app.services.pdf_editor import export_pdf
+
+        user_id = _pdf_editor_user(init_data)
+        if user_id is None:
+            return {"success": False, "error": API_ACCESS_DENIED}
+        try:
+            order = json.loads(pages)
+            if not isinstance(order, list):
+                raise ValueError("invalid page list")
+            export_pdf(token, chat_id, user_id, order)
+            return {"success": True}
+        except FileNotFoundError:
+            return {"success": False, "error": "Редактор устарел. Отправьте PDF ещё раз."}
+        except Exception:  # noqa: BLE001
+            logger.exception("PDF page editing failed for chat %s", chat_id)
+            return {"success": False, "error": "Не удалось сформировать PDF. Попробуйте ещё раз."}
+
     @app.post("/api/generate_webapp")
     async def generate_webapp_endpoint(
         chat_id: int = Form(...),
@@ -160,7 +262,7 @@ def register_routes(app):
         is_color: bool = Form(...),
         per_page: int = Form(DEFAULT_PER_PAGE),
         page_numbers: bool = Form(DEFAULT_PAGE_NUMBERS),
-        date_in_footer: bool = Form(False),
+        date_in_footer: bool = Form(DEFAULT_DATE_IN_FOOTER),
         from_chat: bool = Form(False),
         files: list[UploadFile] = File(...),
     ):

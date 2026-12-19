@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-FRONTEND_FILES = ("web/src/lib/api.ts", "web/src/App.tsx")
+FRONTEND_FILES = ("web/src/lib/api.ts", "web/src/App.tsx", "web/src/screens/PdfEditor.tsx")
 
 
 def _frontend_api_paths() -> set[str]:
@@ -45,3 +45,10 @@ def test_me_is_registered_and_quick():
     response = client.get("/api/me?chat_id=1")
     assert response.status_code == 200
     assert response.json()["allowed"] is True
+
+
+def test_pdf_editor_api_routes_are_registered():
+    registered = {getattr(route, "path", "") for route in app.routes}
+    assert "/api/pdf_editor" in registered
+    assert "/api/pdf_editor/{page_index}" in registered
+    assert "/api/pdf_editor/finish" in registered

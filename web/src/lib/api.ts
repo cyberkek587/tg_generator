@@ -2,6 +2,8 @@ export type Defaults = {
   color: boolean
   per_page: 1 | 2 | 4
   page_numbers: boolean
+  date_in_footer: boolean
+  timezone: string
 }
 
 export type MeResponse = {

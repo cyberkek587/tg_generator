@@ -35,6 +35,7 @@ export type State = {
   meError: boolean
   draftAvailable: boolean
   loadingText: string
+  timezone: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -55,6 +56,7 @@ export const initialState: State = {
   meError: false,
   draftAvailable: false,
   loadingText: '',
+  timezone: 'Europe/Kyiv',
 }
 
 export type Action =
@@ -72,6 +74,7 @@ export type Action =
   | { type: 'meError'; value: boolean }
   | { type: 'draftAvailable'; value: boolean }
   | { type: 'loading'; text: string }
+  | { type: 'timezone'; timezone: string }
   | { type: 'reset' }
 
 export const MAX_PHOTOS = 60
@@ -118,8 +121,17 @@ export function reducer(state: State, action: Action): State {
       return { ...state, draftAvailable: action.value }
     case 'loading':
       return { ...state, screen: 'loading', loadingText: action.text }
+    case 'timezone':
+      return { ...state, timezone: action.timezone }
     case 'reset':
-      return { ...initialState, screen: 'home', allowed: state.allowed, meError: state.meError, draftAvailable: false }
+      return {
+        ...initialState,
+        screen: 'home',
+        allowed: state.allowed,
+        meError: state.meError,
+        draftAvailable: false,
+        timezone: state.timezone,
+      }
     default:
       return state
   }

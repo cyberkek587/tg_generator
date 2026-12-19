@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "DejaVu Sans";
+  src: url("/fonts/DejaVuSans-Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
 /* Тема — только через CSS-переменные Telegram. */
 :root {
   --app-bg: var(--tg-theme-bg-color, #efeff4);
@@ -33,16 +41,6 @@ button {
 
 .gray-photo {
   filter: grayscale(1);
-}
-
-/* Номер страницы в превью */
-.page-number {
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  color: #888888;
-  font-size: 9px;
 }
 
 .safe-bottom {

@@ -4,6 +4,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from app.config import TZ
 from app.main import app
 from app.storage import cleanup_jobs
 
@@ -62,7 +63,7 @@ def test_generate_success_enqueues_job():
                 "is_color": "true",
                 "per_page": "2",
                 "page_numbers": "true",
-                "date_in_footer": "false",
+                "date_in_footer": "true",
             },
             files=[("files", ("a.jpg", b"jpegdata", "image/jpeg"))],
         )
@@ -71,6 +72,8 @@ def test_generate_success_enqueues_job():
     assert body["success"] is True
     assert body["job_id"]
     submit.assert_called_once()
+    assert submit.call_args.args[3] == "Тест <b>&"
+    assert submit.call_args.args[4].date_in_footer is True
     _reset_job_dirs()
 
 
@@ -90,7 +93,13 @@ def test_me_endpoint_allows_everyone_without_whitelist():
     assert response.status_code == 200
     body = response.json()
     assert body["allowed"] is True
-    assert body["defaults"] == {"color": False, "per_page": 1, "page_numbers": False}
+    assert body["defaults"] == {
+        "color": False,
+        "per_page": 1,
+        "page_numbers": False,
+        "date_in_footer": False,
+        "timezone": TZ.key,
+    }
 
 
 def test_me_endpoint_checks_whitelist():

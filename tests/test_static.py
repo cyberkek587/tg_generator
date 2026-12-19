@@ -58,6 +58,26 @@ def test_asset_path_traversal_is_rejected():
     assert response.status_code == 404
 
 
+def test_preview_font_is_served_with_immutable_cache(monkeypatch, tmp_path):
+    font_dir = tmp_path / "fonts"
+    font_dir.mkdir()
+    font = font_dir / "DejaVuSans-Bold.ttf"
+    font.write_bytes(b"font-data")
+    monkeypatch.setattr("app.api.webapp.DIST_DIR", str(tmp_path))
+
+    response = client.get("/app/fonts/DejaVuSans-Bold.ttf")
+
+    assert response.status_code == 200
+    assert response.content == b"font-data"
+    assert response.headers["content-type"].startswith("font/ttf")
+    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+def test_font_path_traversal_is_rejected():
+    response = client.get("/app/fonts/..%2F..%2Fetc%2Fpasswd")
+    assert response.status_code == 404
+
+
 def test_healthz():
     response = client.get("/healthz")
     assert response.status_code == 200
