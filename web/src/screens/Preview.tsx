@@ -1,13 +1,104 @@
+import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../App'
+import { fitImageToCell, getPreviewPageCount, getPreviewPageLayout, PREVIEW_IMAGE_OUTLINE } from '../lib/previewLayout'
 
-const A4_RATIO = 1.414 // высота / ширина
+const PREVIEW_IMAGE_STYLE = getPreviewPageLayout(1, false).image
+const PREVIEW_FALLBACK_IMAGE_STYLE = {
+  ...PREVIEW_IMAGE_STYLE,
+  width: 'auto',
+  height: 'auto',
+  maxWidth: '100%',
+  maxHeight: '100%',
+  outline: PREVIEW_IMAGE_OUTLINE,
+}
+
+function PreviewImage({ photo, color }: { photo: { thumbUrl: string; compressed?: Blob; edited?: Blob }; color: boolean }) {
+  const processedImage = photo.compressed ?? photo.edited
+  const useProcessedImage = processedImage?.type === 'image/jpeg'
+  const [src, setSrc] = useState(photo.thumbUrl)
+  const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const imageRef = useRef<HTMLImageElement>(null)
+
+  useEffect(() => {
+    // Unsupported inputs (notably HEIC) are passed to the backend unchanged;
+    // their `compressed` Blob is not browser-decodable. Keep the safe JPEG
+    // fallback thumbnail instead of replacing it with a broken object URL.
+    if (!useProcessedImage || !processedImage) {
+      setSrc(photo.thumbUrl)
+      setFrameSize(null)
+      return
+    }
+
+    const url = URL.createObjectURL(processedImage)
+    setSrc(url)
+    return () => URL.revokeObjectURL(url)
+  }, [processedImage, photo.thumbUrl, useProcessedImage])
+
+  useEffect(() => {
+    if (!useProcessedImage) {
+      setFrameSize(null)
+      return
+    }
+    const frame = frameRef.current
+    if (!frame) return
+    setFrameSize(null)
+
+    const updateFrame = () => {
+      const image = imageRef.current
+      if (!image?.naturalWidth || !image.naturalHeight) return
+      const next = fitImageToCell(image.naturalWidth, image.naturalHeight, frame.clientWidth, frame.clientHeight)
+      if (next) setFrameSize(next)
+    }
+
+    updateFrame()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(updateFrame)
+    observer.observe(frame)
+    return () => observer.disconnect()
+  }, [src, useProcessedImage])
+
+  return (
+    <div ref={frameRef} className="flex h-full w-full min-h-0 min-w-0 items-center justify-center">
+      <div
+        style={{
+          width: frameSize?.width ?? '100%',
+          height: frameSize?.height ?? '100%',
+          flex: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          // Match the visible outer half of ReportLab's centered 0.5pt stroke.
+          // This outlines only the fitted image, never the full cell.
+          outline: frameSize ? PREVIEW_IMAGE_OUTLINE : undefined,
+        }}
+      >
+        <img
+          ref={imageRef}
+          src={src}
+          alt=""
+          onLoad={() => {
+            if (!useProcessedImage) return
+            const frame = frameRef.current
+            const image = imageRef.current
+            if (!frame || !image) return
+            const next = fitImageToCell(image.naturalWidth, image.naturalHeight, frame.clientWidth, frame.clientHeight)
+            if (next) setFrameSize(next)
+          }}
+          className={color ? '' : 'gray-photo'}
+          style={frameSize ? { width: '100%', height: '100%', objectFit: 'contain', display: 'block' } : PREVIEW_FALLBACK_IMAGE_STYLE}
+        />
+      </div>
+    </div>
+  )
+}
 
 export default function Preview() {
   const { state, dispatch } = useApp()
   const perPage = state.settings.perPage
-  const pages = Math.max(1, Math.ceil(state.photos.length / perPage))
+  const pages = getPreviewPageCount(state.photos.length, perPage)
   const title = state.title.trim()
-  const cells = perPage === 1 ? 'grid-cols-1 grid-rows-1' : perPage === 2 ? 'grid-cols-1 grid-rows-2' : 'grid-cols-2 grid-rows-2'
+  const showFooter = state.settings.pageNumbers || state.settings.dateInFooter
 
   return (
     <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
@@ -22,43 +113,42 @@ export default function Preview() {
         {pages} стр. · {state.photos.length} фото{title ? '' : ' · без заголовка'}
       </div>
 
-      {Array.from({ length: pages }).map((_, pageIndex) => {
-        const slice = state.photos.slice(pageIndex * perPage, (pageIndex + 1) * perPage)
+      {Array.from({ length: pages }, (_, pageIndex) => {
+        const photos = state.photos.slice(pageIndex * perPage, (pageIndex + 1) * perPage)
+        const layout = getPreviewPageLayout(perPage, showFooter)
+
         return (
           <div
             key={pageIndex}
-            className={`relative mx-auto flex w-full flex-col rounded bg-white p-3 shadow ${
-              state.settings.pageNumbers || state.settings.dateInFooter ? 'pb-5' : ''
-            }`}
-            style={{ aspectRatio: `1 / ${A4_RATIO}` }}
+            className="relative mx-auto w-full shrink-0 bg-white shadow"
+            style={layout.page}
           >
-            {pageIndex === 0 && title && (
-              <div className="mb-2 shrink-0 break-words text-center text-[13px] font-bold leading-tight text-black">
-                {title}
+            <div style={layout.content}>
+              {pageIndex === 0 && title && <div style={layout.title}>{title}</div>}
+
+              <div style={layout.grid}>
+                {photos.map((photo) => (
+                  <div key={photo.id} className="flex min-h-0 min-w-0 items-center justify-center">
+                    <PreviewImage photo={photo} color={state.settings.color} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {state.settings.pageNumbers && (
+              <div className="absolute left-0 right-0 text-center" style={layout.footer}>
+                {pageIndex + 1} / {pages}
               </div>
             )}
-            <div className={`grid min-h-0 flex-1 gap-2 ${cells}`}>
-              {slice.map((photo) => (
-                <div key={photo.id} className="flex min-h-0 items-center justify-center overflow-hidden">
-                  <img
-                    src={photo.thumbUrl}
-                    alt=""
-                    className={`max-h-full max-w-full border border-neutral-200 object-contain ${
-                      state.settings.color ? '' : 'gray-photo'
-                    }`}
-                  />
-                </div>
-              ))}
-            </div>
-            {state.settings.pageNumbers && (
-              <div className="page-number">
-                {pageIndex + 1} / {pages}
+            {state.settings.dateInFooter && (
+              <div className="absolute right-[9.5238%]" style={layout.footer}>
+                {new Date().toLocaleDateString('ru-RU', { timeZone: state.timezone })}
               </div>
             )}
           </div>
         )
       })}
-      <div className="h-24" />
+      <div className="h-24 shrink-0" />
     </div>
   )
 }

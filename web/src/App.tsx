@@ -64,6 +64,7 @@ export default function App() {
         const me = await fetchMe(chatId)
         if (cancelled) return
         dispatch({ type: 'allowed', allowed: me.allowed })
+        dispatch({ type: 'timezone', timezone: me.defaults.timezone })
         if (me.allowed) {
           dispatch({
             type: 'settings',
@@ -71,6 +72,7 @@ export default function App() {
               color: me.defaults.color,
               perPage: me.defaults.per_page,
               pageNumbers: me.defaults.page_numbers,
+              dateInFooter: me.defaults.date_in_footer,
             },
           })
         }
@@ -156,7 +158,7 @@ export default function App() {
             color: restored.color,
             perPage: restored.perPage,
             pageNumbers: restored.pageNumbers,
-            dateInFooter: restored.dateInFooter,
+            dateInFooter: restored.dateInFooter ?? false,
           },
         })
       }

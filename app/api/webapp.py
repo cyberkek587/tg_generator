@@ -33,11 +33,13 @@ from app.bot.texts import (
 from app.config import (
     ALLOWED_USERS,
     DEFAULT_COLOR,
+    DEFAULT_DATE_IN_FOOTER,
     DEFAULT_PAGE_NUMBERS,
     DEFAULT_PER_PAGE,
     MAX_FILE_BYTES,
     MAX_FILE_MB,
     MAX_PHOTOS,
+    TZ,
 )
 from app.services.images import prepare_image
 from app.services.jobs import JobRecord, registry, run_build, send_result, submit_job
@@ -104,6 +106,21 @@ def register_routes(app):
                 headers={"Cache-Control": "public, max-age=31536000, immutable"},
             )
 
+    @app.get("/app/fonts/{name}")
+    async def mini_app_font(name: str):
+        """Отдаёт встроенные шрифты предпросмотра с долгим кэшем."""
+        if name != "DejaVuSans-Bold.ttf":
+            return Response(status_code=404)
+        path = os.path.join(DIST_DIR, "fonts", name)
+        if not os.path.isfile(path):
+            return Response(status_code=404)
+        with open(path, "rb") as handle:
+            return Response(
+                content=handle.read(),
+                media_type="font/ttf",
+                headers={"Cache-Control": "public, max-age=31536000, immutable"},
+            )
+
     @app.get("/api/me")
     def me(chat_id: int):
         """Доступ и дефолты для Mini App: отказ только по белому списку.
@@ -120,6 +137,8 @@ def register_routes(app):
                 "color": DEFAULT_COLOR,
                 "per_page": DEFAULT_PER_PAGE,
                 "page_numbers": DEFAULT_PAGE_NUMBERS,
+                "date_in_footer": DEFAULT_DATE_IN_FOOTER,
+                "timezone": TZ.key,
             },
         }
 
@@ -243,7 +262,7 @@ def register_routes(app):
         is_color: bool = Form(...),
         per_page: int = Form(DEFAULT_PER_PAGE),
         page_numbers: bool = Form(DEFAULT_PAGE_NUMBERS),
-        date_in_footer: bool = Form(False),
+        date_in_footer: bool = Form(DEFAULT_DATE_IN_FOOTER),
         from_chat: bool = Form(False),
         files: list[UploadFile] = File(...),
     ):
